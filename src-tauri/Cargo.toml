@@ -16,6 +16,8 @@ tauri-build.workspace = true
 
 [dependencies]
 tauri.workspace = true
+# generate_context! expands to code that names serde_json.
+serde_json.workspace = true
 tauri-plugin-pubky.workspace = true
 tauri-plugin-opener = "2.7"
 tauri-plugin-notification = "2.8"

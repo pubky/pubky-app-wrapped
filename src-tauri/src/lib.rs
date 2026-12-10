@@ -1,7 +1,9 @@
 mod apps;
 
 use apps::APPS;
-use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+#[cfg(desktop)]
+use tauri::Manager;
+use tauri::{Emitter, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_pubky::AppScope;
 
