@@ -30,8 +30,40 @@ jobs:
         working-directory: crates/tauri-plugin-pubky/guest-js
         run: npm install && npm run build
 
+  # The static export of pubky-app, built once and embedded by every platform build. It bakes the
+  # network config in; these are the staging values pubky-app's own offline bundle uses.
+  export:
+    runs-on: ubuntu-24.04
+    env:
+      CYPRESS_INSTALL_BINARY: 0
+      PUBKY_RUNTIME_ENV: staging
+      PUBKY_RUNTIME_TESTNET: 'false'
+      PUBKY_RUNTIME_HOMESERVER: ufibwbmed6jeq9k4p583go95wofakh9fwpp4k734trq79pd9u1uy
+      PUBKY_RUNTIME_HOMESERVER_URL: https://homeserver.staging.pubky.app
+      PUBKY_RUNTIME_HOMEGATE_URL: https://homegate.staging.pubky.app
+      PUBKY_RUNTIME_PKARR_RELAYS: '["https://pkarr.pubky.app","https://pkarr.pubky.org"]'
+      PUBKY_RUNTIME_DEFAULT_HTTP_RELAY: https://httprelay.staging.pubky.app/inbox
+      PUBKY_RUNTIME_MODERATION_ID: nto4u7kkagk5hfjk4wgueemzy61nssic811hid1ty9u81uatmqzy
+      PUBKY_RUNTIME_THIRD_PARTY_EMBEDS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: apps/pubky-app/.nvmrc
+          cache: npm
+          cache-dependency-path: apps/pubky-app/package-lock.json
+      - run: npm run app:social
+      - run: test -f apps/pubky-app/out/index.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pubky-app-out
+          path: apps/pubky-app/out/
+          if-no-files-found: error
+
   build:
-    needs: plugin
+    needs: [plugin, export]
     strategy:
       fail-fast: false
       matrix:
@@ -39,57 +71,61 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          submodules: true
+          name: pubky-app-out
+          path: apps/pubky-app/out
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev
       - run: npm ci
-      - run: npm run app:social
-        shell: bash
-      - run: npm run tauri icon src-tauri/icons/icon.png
-      - run: npm run tauri build -- --ci
+      - run: npx tauri build --ci
       - uses: actions/upload-artifact@v4
         with:
-          name: pubky-app-wrapped-${{ matrix.os }}
+          name: pubky-app-${{ matrix.os }}
           path: target/release/bundle/
           if-no-files-found: error
 
   android:
-    needs: plugin
+    needs: [plugin, export]
     runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: 27.2.12479018
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          submodules: true
+          name: pubky-app-out
+          path: apps/pubky-app/out
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager "ndk;27.2.12479018"
+      # The runner image ships the Android SDK; only the pinned NDK is added.
+      - run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: aarch64-linux-android,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
-      - run: npm run app:social
-      - run: npm run tauri icon src-tauri/icons/icon.png
-      - run: npm run tauri android init -- --ci
-        env:
-          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
-      - run: npm run tauri android build -- --ci --apk
-        env:
-          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+      # The Android project is generated, not committed.
+      - run: npx tauri android init --ci
+      - run: npx tauri icon src-tauri/icons/icon.png
+      # Debug, so the APK is signed and installs on a device or emulator as is.
+      - run: npx tauri android build --ci --apk --debug --target aarch64 --target x86_64
       - uses: actions/upload-artifact@v4
         with:
-          name: pubky-app-wrapped-android
+          name: pubky-app-android
           path: src-tauri/gen/android/app/build/outputs/apk/
           if-no-files-found: error

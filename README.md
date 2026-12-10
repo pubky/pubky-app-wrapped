@@ -27,8 +27,10 @@ npm run app:social            # static export of pubky-app into apps/pubky-app/o
 npm run tauri dev             # or: npm run build
 ```
 
-Linux needs `libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`, `librsvg2-dev`, `libayatana-appindicator3-dev`. Run
-`npm run tauri icon src-tauri/icons/icon.png` once to generate the full icon set from the placeholder.
+The export bakes the network config in, so `app:social` needs the `PUBKY_RUNTIME_*` variables pubky-app's build
+requires; CI sets the staging ones (`.github/workflows/ci.yml`). Linux needs `libwebkit2gtk-4.1-dev`,
+`libsoup-3.0-dev`, `librsvg2-dev`, `libayatana-appindicator3-dev`. The icon set in `src-tauri/icons` comes from
+`npx tauri icon src-tauri/icons/icon.png`; rerun it when the source icon changes.
 
 ## Status
 
