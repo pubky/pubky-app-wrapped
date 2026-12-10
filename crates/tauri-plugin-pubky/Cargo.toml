@@ -49,7 +49,6 @@ android-native-keyring-store = "2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
-pubky-testnet = "0.20"
 
 [build-dependencies]
 tauri-plugin = { workspace = true, features = ["build"] }

@@ -56,7 +56,7 @@ answers are kept on disk until sign-out. `file_save` opens the OS save dialog fr
 page with a CSP that lists the hashes of exactly its inline scripts, computed at build time from the export
 (`src-tauri/build.rs`); no `'unsafe-inline'` for scripts.
 
-The session runs end to end in CI against an in-process `pubky-testnet` with a test signer
-(`crates/tauri-plugin-pubky/src/testnet.rs`, needs Postgres), once with a Secret Service and once without. Tests
+The session runs end to end in CI against a local `pubky-testnet` with a test signer
+(`crates/tauri-plugin-pubky/src/testnet.rs`, the testnet as its own process), once with a Secret Service and once without. Tests
 against real homeservers and the Tor network are ignored tests (`crates/tauri-plugin-pubky/src/live.rs` lists their
 variables); the `live` CI job runs them and never blocks.

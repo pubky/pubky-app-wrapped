@@ -54,8 +54,9 @@ jobs:
         working-directory: crates/tauri-plugin-pubky/guest-js
         run: npm install && npm run build
 
-  # The session end to end against an in-process testnet with a test signer, once with an unlocked Secret Service on
-  # the session bus (the credential must survive a restart) and once with no credential store at all.
+  # The session end to end against a local pubky-testnet with a test signer, once with an unlocked Secret Service on
+  # the session bus (the credential must survive a restart) and once with no credential store at all. The testnet
+  # runs as its own binary: its homeserver and Arti link different sqlite versions.
   testnet:
     runs-on: ubuntu-24.04
     strategy:
@@ -71,6 +72,7 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 20
     env:
+      TESTNET_VERSION: 0.20.0
       TEST_PUBKY_CONNECTION_STRING: postgres://postgres:postgres@localhost:5432/postgres
       PUBKY_TEST_KEYCHAIN: ${{ matrix.keychain }}
     steps:
@@ -79,8 +81,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: plugin
+          cache-bin: false
+      - id: testnet-bin
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/testnet-bin
+          key: pubky-testnet-${{ env.TESTNET_VERSION }}-${{ runner.os }}
+      - if: steps.testnet-bin.outputs.cache-hit != 'true'
+        run: cargo install pubky-testnet --version "$TESTNET_VERSION" --locked --root ~/testnet-bin
+      - if: steps.testnet-bin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/testnet-bin
+          key: pubky-testnet-${{ env.TESTNET_VERSION }}-${{ runner.os }}
       - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev gnome-keyring
       - run: cargo test -p tauri-plugin-pubky --no-run
+      - name: start the testnet
+        run: |
+          nohup ~/testnet-bin/bin/pubky-testnet > testnet.log 2>&1 &
+          for _ in $(seq 120); do curl -s -o /dev/null http://localhost:6286/ && exit 0; sleep 1; done
+          cat testnet.log; exit 1
       - name: session against the testnet, Secret Service
         if: matrix.keychain == 'secret-service'
         run: |
@@ -91,6 +111,8 @@ jobs:
         env:
           DBUS_SESSION_BUS_ADDRESS: unix:path=/nonexistent/bus
         run: cargo test -p tauri-plugin-pubky testnet -- --ignored --nocapture
+      - if: failure()
+        run: tail -n 200 testnet.log
 
   # Against the real network and the Tor network. It reports and never blocks: the network is not ours.
   live:

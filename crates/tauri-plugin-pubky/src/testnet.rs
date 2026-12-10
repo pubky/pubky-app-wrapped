@@ -1,7 +1,9 @@
-//! The session end to end against an in-process testnet (DHT, HTTP relay, homeserver) with a test signer: grant
-//! flow, owned storage, locks, restart, a sign-in pending across a restart, sign-out. Ignored by default; needs
+//! The session end to end against a local testnet with a test signer: grant flow, owned storage, locks, restart, a
+//! sign-in pending across a restart, sign-out. Ignored by default; needs
 //!
-//! - `TEST_PUBKY_CONNECTION_STRING`: a Postgres server the homeserver creates a throwaway database on.
+//! - the `pubky-testnet` binary running on its fixed ports (DHT 6881, pkarr relay 15411, HTTP relay 15412,
+//!   homeserver 6286 to 6288). It runs as its own process because the homeserver's sqlx and Arti link different
+//!   sqlite versions, which one test binary cannot hold.
 //! - `PUBKY_TEST_KEYCHAIN`: `secret-service` when an unlocked Secret Service is on the session bus, so the session
 //!   must survive a restart, or `none` when there is no credential store, so it must not.
 //!
@@ -9,8 +11,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use pubky::{Keypair, Pubky, PubkySigner};
-use pubky_testnet::{EphemeralTestnet, pubky_homeserver::ConfigToml};
+use pubky::{Keypair, Pubky, PubkyHttpClient, PubkySigner, PublicKey};
 use serde_json::Value;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::sync::{mpsc, watch};
@@ -30,6 +31,9 @@ const APP: AppScope = AppScope {
 };
 
 const WAIT: Duration = Duration::from_secs(60);
+/// The testnet homeserver's fixed key and the testnet's HTTP relay.
+const HOMESERVER: &str = "8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435ewo";
+const RELAY: &str = "http://localhost:15412/inbox";
 
 fn expect_persisted() -> bool {
     match std::env::var("PUBKY_TEST_KEYCHAIN").as_deref() {
@@ -114,22 +118,16 @@ async fn approve(signer: &PubkySigner, url: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs Postgres and PUBKY_TEST_KEYCHAIN"]
+#[ignore = "needs a running pubky-testnet and PUBKY_TEST_KEYCHAIN"]
 async fn testnet_session_end_to_end() {
     let persisted = expect_persisted();
-    let testnet = EphemeralTestnet::builder()
-        .with_http_relay()
-        .config(ConfigToml::default_test_config())
-        .build()
-        .await
-        .unwrap();
-    let pubky = testnet.sdk().unwrap();
-    let relay = format!("{}inbox", testnet.http_relay().local_url());
+    let pubky = Pubky::with_client(PubkyHttpClient::testnet().unwrap());
+    let relay = RELAY.to_string();
     let signer = pubky.signer(Keypair::random());
     signer
-        .signup(&testnet.homeserver_app().public_key(), None)
+        .signup(&PublicKey::try_from(HOMESERVER).unwrap(), None)
         .await
-        .unwrap();
+        .expect("the testnet is running");
     let user = signer.public_key().z32();
     let service = format!("app.pubky.apps.test.{}", random_id().unwrap());
 
