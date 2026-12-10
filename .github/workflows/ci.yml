@@ -11,6 +11,17 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The staging network config pubky-app's own offline bundle uses. The export bakes it in, and the shell takes its
+  # service origins from the same variables.
+  PUBKY_RUNTIME_ENV: staging
+  PUBKY_RUNTIME_TESTNET: 'false'
+  PUBKY_RUNTIME_HOMESERVER: ufibwbmed6jeq9k4p583go95wofakh9fwpp4k734trq79pd9u1uy
+  PUBKY_RUNTIME_HOMESERVER_URL: https://homeserver.staging.pubky.app
+  PUBKY_RUNTIME_HOMEGATE_URL: https://homegate.staging.pubky.app
+  PUBKY_RUNTIME_PKARR_RELAYS: '["https://pkarr.pubky.app","https://pkarr.pubky.org"]'
+  PUBKY_RUNTIME_DEFAULT_HTTP_RELAY: https://httprelay.staging.pubky.app/inbox
+  PUBKY_RUNTIME_MODERATION_ID: nto4u7kkagk5hfjk4wgueemzy61nssic811hid1ty9u81uatmqzy
+  PUBKY_RUNTIME_THIRD_PARTY_EMBEDS: 'false'
 
 jobs:
   plugin:
@@ -21,6 +32,8 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: plugin
       - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev
       # The lock is committed; if it is missing or behind the manifests, this run resolves one, checks with it and
       # offers it as the cargo-lock artifact, then fails at the end.
@@ -41,12 +54,51 @@ jobs:
         working-directory: crates/tauri-plugin-pubky/guest-js
         run: npm install && npm run build
 
+  # The session end to end against an in-process testnet with a test signer, once with an unlocked Secret Service on
+  # the session bus (the credential must survive a restart) and once with no credential store at all.
+  testnet:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        keychain: [secret-service, none]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      TEST_PUBKY_CONNECTION_STRING: postgres://postgres:postgres@localhost:5432/postgres
+      PUBKY_TEST_KEYCHAIN: ${{ matrix.keychain }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: plugin
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev gnome-keyring
+      - run: cargo test -p tauri-plugin-pubky --no-run
+      - name: session against the testnet, Secret Service
+        if: matrix.keychain == 'secret-service'
+        run: |
+          dbus-run-session -- sh -c 'echo -n ci | gnome-keyring-daemon --unlock --components=secrets > /dev/null &&
+            cargo test -p tauri-plugin-pubky testnet -- --ignored --nocapture'
+      - name: session against the testnet, no credential store
+        if: matrix.keychain == 'none'
+        env:
+          DBUS_SESSION_BUS_ADDRESS: unix:path=/nonexistent/bus
+        run: cargo test -p tauri-plugin-pubky testnet -- --ignored --nocapture
+
   # Against the real network and the Tor network. It reports and never blocks: the network is not ours.
   live:
     runs-on: ubuntu-24.04
     continue-on-error: true
     env:
       PUBKY_LIVE_USER: ${{ vars.PUBKY_LIVE_USER }}
+      PUBKY_LIVE_PATH: ${{ vars.PUBKY_LIVE_PATH }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -58,21 +110,11 @@ jobs:
         if: always()
         run: cargo test -p tauri-plugin-pubky live_arti_onion_site -- --ignored --nocapture
 
-  # The static export of pubky-app, built once and embedded by every platform build. It bakes the
-  # network config in; these are the staging values pubky-app's own offline bundle uses.
+  # The static export of pubky-app, built once and embedded by every platform build, with the network config above.
   export:
     runs-on: ubuntu-24.04
     env:
       CYPRESS_INSTALL_BINARY: 0
-      PUBKY_RUNTIME_ENV: staging
-      PUBKY_RUNTIME_TESTNET: 'false'
-      PUBKY_RUNTIME_HOMESERVER: ufibwbmed6jeq9k4p583go95wofakh9fwpp4k734trq79pd9u1uy
-      PUBKY_RUNTIME_HOMESERVER_URL: https://homeserver.staging.pubky.app
-      PUBKY_RUNTIME_HOMEGATE_URL: https://homegate.staging.pubky.app
-      PUBKY_RUNTIME_PKARR_RELAYS: '["https://pkarr.pubky.app","https://pkarr.pubky.org"]'
-      PUBKY_RUNTIME_DEFAULT_HTTP_RELAY: https://httprelay.staging.pubky.app/inbox
-      PUBKY_RUNTIME_MODERATION_ID: nto4u7kkagk5hfjk4wgueemzy61nssic811hid1ty9u81uatmqzy
-      PUBKY_RUNTIME_THIRD_PARTY_EMBEDS: 'false'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -89,6 +131,24 @@ jobs:
           name: pubky-app-out
           path: apps/pubky-app/out/
           if-no-files-found: error
+
+  # The shell against the real export: lints, and the served CSP hashes every inline script of every page.
+  shell:
+    needs: [export]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pubky-app-out
+          path: apps/pubky-app/out
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev
+      - run: cargo clippy -p pubky-app-wrapped --all-targets -- -D warnings
+      - run: cargo test -p pubky-app-wrapped -- --nocapture
 
   build:
     needs: [plugin, export]

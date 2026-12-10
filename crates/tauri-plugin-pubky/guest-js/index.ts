@@ -155,12 +155,29 @@ function readFrame(buffer: ArrayBuffer): ManyResult[] {
 
 const rawArgs = (args: unknown) => ({ headers: { [ARGS_HEADER]: JSON.stringify(args) } });
 
+export interface AuthStarted {
+  flowId: string;
+  authorizationUrl: string;
+}
+
 export const session = {
   get: () => invoke<SessionView | null>(cmd('session_get')),
+  /** The session once loaded and on every change, `null` when signed out. The contract's `onChange`. */
+  async watch(onChange: (session: SessionView | null) => void) {
+    const channel = new Channel<SessionView | null>();
+    channel.onmessage = onChange;
+    await invoke<void>(cmd('session_watch'), { onChange: channel });
+  },
   async startAuth(request: AuthRequest, onEvent: (event: AuthEvent) => void) {
     const channel = new Channel<AuthEvent>();
     channel.onmessage = onEvent;
-    return invoke<{ flowId: string; authorizationUrl: string }>(cmd('auth_start'), { request, onEvent: channel });
+    return invoke<AuthStarted>(cmd('auth_start'), { request, onEvent: channel });
+  },
+  /** The sign-in a restart interrupted, still waiting for its signer, or `null`; `onEvent` gets its outcome. */
+  async resumeAuth(onEvent: (event: AuthEvent) => void) {
+    const channel = new Channel<AuthEvent>();
+    channel.onmessage = onEvent;
+    return invoke<AuthStarted | null>(cmd('auth_resume'), { onEvent: channel });
   },
   cancelAuth: (flowId: string) => invoke<void>(cmd('auth_cancel'), { flowId }),
   signout: () => invoke<void>(cmd('session_signout')),
@@ -224,9 +241,23 @@ export const tor = {
   },
 };
 
+const respondMedia = (id: string, answer: { bytes: Uint8Array; mime: string } | null) =>
+  invoke<void>(cmd('media_respond'), answer?.bytes ?? new Uint8Array(), rawArgs({ id, mime: answer?.mime }));
+
 export const media = {
-  respond: (id: string, answer: { bytes: Uint8Array; mime: string } | null) =>
-    invoke<void>(cmd('media_respond'), answer?.bytes ?? new Uint8Array(), rawArgs({ id, mime: answer?.mime })),
+  /**
+   * Answers the `/_pubky/` requests of this window from `handler`, as the service worker does on the web; `null` is a
+   * 404. The plugin keeps answers on disk and asks again after sign-out.
+   */
+  async serve(handler: (path: string) => Promise<{ bytes: Uint8Array; mime: string } | null>) {
+    const channel = new Channel<{ id: string; path: string }>();
+    channel.onmessage = ({ id, path }) => {
+      handler(path)
+        .catch(() => null)
+        .then((answer) => respondMedia(id, answer));
+    };
+    await invoke<void>(cmd('media_serve'), { onRequest: channel });
+  },
 };
 
 export const files = {

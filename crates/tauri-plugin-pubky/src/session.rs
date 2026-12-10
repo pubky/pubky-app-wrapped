@@ -1,30 +1,51 @@
 //! The one grant session of the process, on the Rust SDK: sign-in through a signer (Ring or another), restore after a
-//! restart from the OS credential store, and owned storage scoped per window.
+//! restart from the OS credential store, a pending sign-in that survives a restart, and owned storage scoped per
+//! window.
 //!
 //! The Rust SDK builds its own HTTP clients with no proxy, so everything here is direct. In "everything" mode it is
 //! refused instead, until the SDK can route through Tor.
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
 use percent_encoding::percent_decode_str;
 use pubky::{
-    AuthFlowKind, Capabilities, ClientId, GrantSessionInfo, Pubky, PubkyGrantAuthFlow, PubkySession, PublicKey,
-    StorageLock, deep_links::XCallbackParams, errors::RequestError,
+    AuthFlowKind, Capabilities, ClientId, GrantAuthFlowState, GrantSessionInfo, Pubky, PubkyGrantAuthFlow,
+    PubkySession, PublicKey, StorageLock, deep_links::XCallbackParams, errors::RequestError,
 };
+use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tokio::sync::watch;
 
 use crate::{
     AppScope, AuthEvent, AuthPurpose, AuthRequest, AuthStarted, Error, ListRequest, LockHandle, LockResult, Result,
     SessionView, StatusResult, TorMode,
-    keychain::{Keychain, Stored},
+    keychain::Keychain,
     net::{Authority, parse_address, random_id},
     tor::Tor,
 };
+
+/// Credential store accounts.
+const SESSION: &str = "grant-session";
+const PENDING: &str = "pending-grant";
+
+/// What survives a restart: the Rust SDK's exported grant secret, and the view so the page sees its session before
+/// the network answers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct Stored {
+    pub(crate) token: String,
+    pub(crate) view: SessionView,
+}
+
+/// A sign-in the signer has not answered yet. Holds the flow's client key, so it lives in the credential store too.
+#[derive(Serialize, Deserialize)]
+struct Pending {
+    flow_id: String,
+    state: GrantAuthFlowState,
+}
 
 struct Slot {
     view: SessionView,
@@ -35,7 +56,9 @@ struct Slot {
 
 struct Flow {
     task: tokio::task::AbortHandle,
-    channel: Channel<AuthEvent>,
+    authorization_url: String,
+    /// None for a flow resumed after a restart until the page attaches to it.
+    channel: Option<Channel<AuthEvent>>,
 }
 
 pub(crate) struct Sessions {
@@ -48,7 +71,10 @@ pub(crate) struct Sessions {
     /// One restore at a time, so concurrent writes after a launch mint one bearer.
     restoring: tokio::sync::Mutex<()>,
     loaded: watch::Sender<bool>,
+    changes: watch::Sender<Option<SessionView>>,
     flows: Mutex<HashMap<String, Flow>>,
+    /// The flow whose state is in the credential store.
+    pending: Mutex<Option<String>>,
     locks: Mutex<HashMap<String, StorageLock>>,
 }
 
@@ -113,6 +139,24 @@ fn http_status(error: &pubky::Error) -> Option<u16> {
     }
 }
 
+/// Relays carry the approval, so https, or plain http to this machine for a local relay.
+fn relay_allowed(relay: &url::Url) -> bool {
+    match (relay.scheme(), relay.host()) {
+        ("https", Some(_)) => true,
+        ("http", Some(url::Host::Domain(domain))) => domain == "localhost",
+        ("http", Some(url::Host::Ipv4(ip))) => ip.is_loopback(),
+        ("http", Some(url::Host::Ipv6(ip))) => ip.is_loopback(),
+        _ => false,
+    }
+}
+
+fn failed(error: &Error) -> AuthEvent {
+    AuthEvent::Failed {
+        code: error.kind().into(),
+        message: error.to_string(),
+    }
+}
+
 /// A restore the homeserver refused: the grant expired or was revoked, so the stored secret is useless.
 fn refused(error: &pubky::Error) -> bool {
     matches!(error, pubky::Error::Authentication(_)) || matches!(http_status(error), Some(401 | 403))
@@ -135,7 +179,9 @@ impl Sessions {
             slot: Mutex::new(None),
             restoring: tokio::sync::Mutex::new(()),
             loaded: watch::channel(false).0,
+            changes: watch::channel(None).0,
             flows: Mutex::new(HashMap::new()),
+            pending: Mutex::new(None),
             locks: Mutex::new(HashMap::new()),
         })
     }
@@ -152,6 +198,20 @@ impl Sessions {
         self.flows.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn pending(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Tells watchers when the session as the page sees it changed.
+    fn publish(&self) {
+        let view = self.slot().as_ref().map(|slot| slot.view.clone());
+        self.changes.send_if_modified(|current| {
+            let changed = *current != view;
+            *current = view;
+            changed
+        });
+    }
+
     fn direct_allowed(&self) -> Result<()> {
         if self.tor.mode() == TorMode::Everything {
             Err(Error::TorUnsupported)
@@ -160,15 +220,17 @@ impl Sessions {
         }
     }
 
-    /// Reads the stored credential at launch, then builds the live session in the background.
+    /// Reads the stored credential at launch and resumes a pending sign-in, then builds the live session in the
+    /// background.
     pub(crate) async fn load(self: Arc<Self>) {
         let keychain = self.keychain.clone();
-        let stored = tokio::task::spawn_blocking(move || keychain.load())
-            .await
-            .ok()
-            .flatten();
+        let (stored, pending) =
+            tokio::task::spawn_blocking(move || (keychain.load::<Stored>(SESSION), keychain.load::<Pending>(PENDING)))
+                .await
+                .unwrap_or((None, None));
         let found = stored.is_some();
-        if let Some(Stored { token, view }) = stored {
+        if let Some(Stored { token, mut view }) = stored {
+            view.persisted = true;
             *self.slot() = Some(Slot {
                 view,
                 token,
@@ -176,9 +238,42 @@ impl Sessions {
             });
         }
         self.loaded.send_replace(true);
+        self.publish();
+        if let Some(pending) = pending {
+            self.resume_pending(pending).await;
+        }
         if found {
             let _ = self.live().await;
         }
+    }
+
+    /// In "everything" mode the flow stays stored for a later launch, as its relay is direct.
+    async fn resume_pending(self: &Arc<Self>, pending: Pending) {
+        if self.direct_allowed().is_err() {
+            return;
+        }
+        match PubkyGrantAuthFlow::restore(pending.state, self.pubky.client().clone()) {
+            Ok(flow) => {
+                *self.pending() = Some(pending.flow_id.clone());
+                self.run(pending.flow_id, flow, None);
+            }
+            Err(_) => self.delete_stored(PENDING).await,
+        }
+    }
+
+    /// Sends the session now (once loaded) and on every change: sign-in, sign-out, a refused restore.
+    pub(crate) fn watch(&self, channel: Channel<Option<SessionView>>) {
+        let mut loaded = self.loaded.subscribe();
+        let mut changes = self.changes.subscribe();
+        tokio::spawn(async move {
+            let _ = loaded.wait_for(|loaded| *loaded).await;
+            loop {
+                let view = changes.borrow_and_update().clone();
+                if channel.send(view).is_err() || changes.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
     }
 
     /// The session as stored, without waiting for the network.
@@ -186,6 +281,11 @@ impl Sessions {
         let mut loaded = self.loaded.subscribe();
         let _ = loaded.wait_for(|loaded| *loaded).await;
         self.slot().as_ref().map(|slot| slot.view.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn token(&self) -> Option<String> {
+        self.slot().as_ref().map(|slot| slot.token.clone())
     }
 
     fn current(&self) -> Option<PubkySession> {
@@ -225,20 +325,32 @@ impl Sessions {
     async fn forget(&self) {
         self.slot().take();
         self.locks().clear();
-        self.delete_stored().await;
+        self.publish();
+        self.delete_stored(SESSION).await;
     }
 
     /// The stores block (the Linux one waits on D-Bus), so they run off the async threads.
-    async fn delete_stored(&self) {
+    async fn delete_stored(&self, account: &'static str) {
         let keychain = self.keychain.clone();
-        let _ = tokio::task::spawn_blocking(move || keychain.delete()).await;
+        let _ = tokio::task::spawn_blocking(move || keychain.delete(account)).await;
     }
 
-    async fn save_stored(&self, stored: Stored) -> bool {
+    async fn save_stored<T: Serialize + Send + 'static>(&self, account: &'static str, value: T) -> bool {
         let keychain = self.keychain.clone();
-        tokio::task::spawn_blocking(move || keychain.save(&stored))
+        tokio::task::spawn_blocking(move || keychain.save(account, &value))
             .await
             .is_ok_and(|saved| saved.is_ok())
+    }
+
+    /// Forgets the stored pending flow if it is this one.
+    async fn settle(&self, flow_id: &str) {
+        let stored = {
+            let mut pending = self.pending();
+            pending.as_deref() == Some(flow_id) && pending.take().is_some()
+        };
+        if stored {
+            self.delete_stored(PENDING).await;
+        }
     }
 
     /// Ends a session the homeserver stopped honoring mid-use.
@@ -249,8 +361,13 @@ impl Sessions {
         result
     }
 
-    /// Starts a grant flow for the signer; `channel` gets its outcome.
-    pub(crate) fn start(self: &Arc<Self>, request: AuthRequest, channel: Channel<AuthEvent>) -> Result<AuthStarted> {
+    /// Starts a grant flow for the signer; `channel` gets its outcome. The flow is stored first, so a restart before
+    /// the signer answers resumes it.
+    pub(crate) async fn start(
+        self: &Arc<Self>,
+        request: AuthRequest,
+        channel: Channel<AuthEvent>,
+    ) -> Result<AuthStarted> {
         self.direct_allowed()?;
         let key = |z32: &str| PublicKey::try_from(z32).map_err(|e| Error::InvalidInput(e.to_string()));
         let kind = match request.purpose {
@@ -267,8 +384,10 @@ impl Sessions {
             .client(self.pubky.client().clone());
         if let Some(relay) = &request.relay {
             let relay = url::Url::parse(relay).map_err(|e| Error::InvalidInput(e.to_string()))?;
-            if relay.scheme() != "https" {
-                return Err(Error::InvalidInput("the relay must be https".into()));
+            if !relay_allowed(&relay) {
+                return Err(Error::InvalidInput(
+                    "the relay must be https, or http on this machine".into(),
+                ));
             }
             builder = builder.relay(relay);
         }
@@ -286,63 +405,96 @@ impl Sessions {
             });
         }
         let flow = builder.start()?;
-        let authorization_url = flow.authorization_url().to_string();
         let flow_id = random_id()?;
-
-        let this = self.clone();
-        let task = tokio::spawn({
-            let (flow_id, channel) = (flow_id.clone(), channel.clone());
-            async move {
-                let outcome = match flow.await_approval().await {
-                    Ok(session) => this.adopt(session).await,
-                    Err(error) => Err(error.into()),
-                };
-                this.flows().remove(&flow_id);
-                let event = match outcome {
-                    Ok(session) => AuthEvent::Approved { session },
-                    Err(error) => AuthEvent::Failed {
-                        code: error.kind().into(),
-                        message: error.to_string(),
-                    },
-                };
-                let _ = channel.send(event);
+        if let Some(state) = flow.save_local() {
+            let pending = Pending {
+                flow_id: flow_id.clone(),
+                state,
+            };
+            if self.save_stored(PENDING, pending).await {
+                *self.pending() = Some(flow_id.clone());
             }
-        });
-        self.flows().insert(
-            flow_id.clone(),
-            Flow {
-                task: task.abort_handle(),
-                channel,
-            },
-        );
+        }
+        let authorization_url = flow.authorization_url().to_string();
+        self.run(flow_id.clone(), flow, Some(channel));
         Ok(AuthStarted {
             flow_id,
             authorization_url,
         })
     }
 
-    pub(crate) fn cancel(&self, flow_id: &str) {
+    /// Waits for the signer in the background. The task holds the sessions weakly, so dropping them ends it.
+    fn run(self: &Arc<Self>, flow_id: String, flow: PubkyGrantAuthFlow, channel: Option<Channel<AuthEvent>>) {
+        let authorization_url = flow.authorization_url().to_string();
+        let this: Weak<Self> = Arc::downgrade(self);
+        // Held across the spawn, so the task cannot finish before its entry exists.
+        let mut flows = self.flows();
+        let task = tokio::spawn({
+            let flow_id = flow_id.clone();
+            async move {
+                let approval = flow.await_approval().await;
+                let Some(this) = this.upgrade() else { return };
+                let outcome = match approval {
+                    Ok(session) => this.adopt(session).await,
+                    Err(error) => Err(error.into()),
+                };
+                let flow = this.flows().remove(&flow_id);
+                this.settle(&flow_id).await;
+                let event = match outcome {
+                    Ok(session) => AuthEvent::Approved { session },
+                    Err(error) => failed(&error),
+                };
+                if let Some(channel) = flow.and_then(|flow| flow.channel) {
+                    let _ = channel.send(event);
+                }
+            }
+        });
+        flows.insert(
+            flow_id,
+            Flow {
+                task: task.abort_handle(),
+                authorization_url,
+                channel,
+            },
+        );
+    }
+
+    /// The sign-in a restart interrupted, if it is still waiting; `channel` gets its outcome from now on.
+    pub(crate) fn resume(&self, channel: Channel<AuthEvent>) -> Option<AuthStarted> {
+        let flow_id = self.pending().clone()?;
+        let mut flows = self.flows();
+        let flow = flows.get_mut(&flow_id)?;
+        flow.channel = Some(channel);
+        Some(AuthStarted {
+            flow_id,
+            authorization_url: flow.authorization_url.clone(),
+        })
+    }
+
+    pub(crate) async fn cancel(&self, flow_id: &str) {
         let flow = self.flows().remove(flow_id);
         // A finished task already sent its outcome.
         if let Some(flow) = flow.filter(|flow| !flow.task.is_finished()) {
             flow.task.abort();
-            let _ = flow.channel.send(AuthEvent::Canceled);
+            if let Some(channel) = flow.channel {
+                let _ = channel.send(AuthEvent::Canceled);
+            }
         }
+        self.settle(flow_id).await;
     }
 
     /// Pending flows poll their relay directly, so a switch to "everything" ends them.
-    pub(crate) fn on_mode(&self, mode: TorMode) {
+    pub(crate) async fn on_mode(&self, mode: TorMode) {
         if mode != TorMode::Everything {
             return;
         }
-        let flows: Vec<Flow> = self.flows().drain().map(|(_, flow)| flow).collect();
-        for flow in flows {
+        let flows: Vec<(String, Flow)> = self.flows().drain().collect();
+        for (flow_id, flow) in flows {
             flow.task.abort();
-            let error = Error::TorUnsupported;
-            let _ = flow.channel.send(AuthEvent::Failed {
-                code: error.kind().into(),
-                message: error.to_string(),
-            });
+            if let Some(channel) = flow.channel {
+                let _ = channel.send(failed(&Error::TorUnsupported));
+            }
+            self.settle(&flow_id).await;
         }
     }
 
@@ -360,13 +512,14 @@ impl Sessions {
             token: token.clone(),
             view: view.clone(),
         };
-        view.persisted = self.save_stored(stored).await;
+        view.persisted = self.save_stored(SESSION, stored).await;
         let previous = self.slot().replace(Slot {
             view: view.clone(),
             token,
             live: Some(session),
         });
         self.locks().clear();
+        self.publish();
         if let Some(old) = previous.and_then(|slot| slot.live)
             && self.direct_allowed().is_ok()
         {
@@ -382,7 +535,8 @@ impl Sessions {
     pub(crate) async fn signout(&self) {
         let slot = self.slot().take();
         self.locks().clear();
-        self.delete_stored().await;
+        self.publish();
+        self.delete_stored(SESSION).await;
         let Some(slot) = slot else { return };
         if self.direct_allowed().is_err() {
             return;
@@ -556,14 +710,35 @@ impl Sessions {
     }
 }
 
+impl Drop for Sessions {
+    fn drop(&mut self) {
+        for flow in self.flows().values() {
+            flow.task.abort();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pubky::pkarr::Keypair;
 
+    #[test]
+    fn relays_are_https_or_on_this_machine() {
+        let allowed = |url: &str| relay_allowed(&url::Url::parse(url).unwrap());
+        assert!(allowed("https://httprelay.pubky.app/inbox"));
+        assert!(allowed("http://localhost:15412/inbox"));
+        assert!(allowed("http://127.0.0.1:15412/inbox"));
+        assert!(allowed("http://[::1]:15412/inbox"));
+        assert!(!allowed("http://httprelay.pubky.app/inbox"));
+        assert!(!allowed("http://localhost.example.org/inbox"));
+        assert!(!allowed("ftp://localhost/inbox"));
+    }
+
     const SOCIAL: AppScope = AppScope {
         label: "social",
         write_prefixes: &["/pub/pubky.app/", "/priv/social/"],
+        service_origins: &[],
     };
 
     #[test]
@@ -571,6 +746,7 @@ mod tests {
         let market = AppScope {
             label: "market",
             write_prefixes: &["/pub/market/"],
+            service_origins: &[],
         };
         let capabilities = capabilities_for(&[SOCIAL, market]).unwrap().to_string();
         for prefix in ["/pub/pubky.app/:rw", "/priv/social/:rw", "/pub/market/:rw"] {

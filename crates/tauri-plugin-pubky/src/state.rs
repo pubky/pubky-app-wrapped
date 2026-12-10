@@ -5,6 +5,7 @@ use pubky::{Pubky, PubkyHttpClient};
 use crate::{
     AppScope, Error, Result,
     keychain::Keychain,
+    media::Media,
     net::{PkarrConfig, Transport},
     session::{Sessions, capabilities_for},
     tor::Tor,
@@ -16,6 +17,7 @@ pub struct PubkyState {
     pub(crate) tor: Arc<Tor>,
     pub(crate) net: Transport,
     pub(crate) sessions: Arc<Sessions>,
+    pub(crate) media: Media,
 }
 
 impl PubkyState {
@@ -36,6 +38,7 @@ impl PubkyState {
             tor,
             net,
             sessions,
+            media: Media::new(),
         })
     }
 

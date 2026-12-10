@@ -1,8 +1,10 @@
 [default]
-description = "What an app window needs: session, storage, events, pkarr, Tor state and mode, media answers and file save."
+description = "What an app window needs: session, storage, events, pkarr, services, Tor state and mode, media and file save."
 permissions = [
   "allow-session-get",
+  "allow-session-watch",
   "allow-auth-start",
+  "allow-auth-resume",
   "allow-auth-cancel",
   "allow-session-signout",
   "allow-storage-get",
@@ -22,6 +24,7 @@ permissions = [
   "allow-tor-status",
   "allow-tor-set-mode",
   "allow-tor-watch",
+  "allow-media-serve",
   "allow-media-respond",
   "allow-file-save",
 ]

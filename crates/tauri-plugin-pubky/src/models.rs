@@ -104,6 +104,31 @@ pub struct ListRequest {
     pub shallow: bool,
 }
 
+/// A call to a service the app's config names; the raw body is the request body.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceRequest {
+    pub url: String,
+    pub method: Option<String>,
+    #[serde(default)]
+    pub headers: std::collections::BTreeMap<String, String>,
+}
+
+/// The page's answer to a media request; no `mime` means it has nothing for that path.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaResponse {
+    pub id: String,
+    pub mime: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSaveRequest {
+    pub name: String,
+    pub mime: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusResult {

@@ -1,6 +1,8 @@
 const COMMANDS: &[&str] = &[
     "session_get",
+    "session_watch",
     "auth_start",
+    "auth_resume",
     "auth_cancel",
     "session_signout",
     "storage_get",
@@ -20,6 +22,7 @@ const COMMANDS: &[&str] = &[
     "tor_status",
     "tor_set_mode",
     "tor_watch",
+    "media_serve",
     "media_respond",
     "file_save",
 ];

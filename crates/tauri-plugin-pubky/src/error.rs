@@ -14,7 +14,7 @@ pub enum Error {
     SessionExpired(String),
     #[error("sign-in failed: {0}")]
     Auth(String),
-    #[error("window {0} may not write {1}")]
+    #[error("{1} is outside the scope of window {0}")]
     OutOfScope(String, String),
     #[error("unknown window {0}")]
     UnknownApp(String),

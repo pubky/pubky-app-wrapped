@@ -25,7 +25,8 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::sync::Notify;
 
 use crate::{
-    Error, EventPageRequest, EventSubscription, GetRequest, Priority, ResolvedHomeserver, Result, TorMode,
+    Error, EventPageRequest, EventSubscription, GetRequest, Priority, ResolvedHomeserver, Result, ServiceRequest,
+    TorMode,
     frame::Fetched,
     tor::{SocksEndpoint, Tor},
 };
@@ -908,6 +909,46 @@ impl Transport {
             }
         }
         Ok(id)
+    }
+
+    /// One request to a service origin the caller already checked, routed by host and mode like a read.
+    pub(crate) async fn service_fetch(&self, url: &Url, request: &ServiceRequest, body: Vec<u8>) -> Fetched {
+        let Some(host) = url.host_str() else {
+            return Fetched::Invalid(format!("no host in {url}"));
+        };
+        let method = match reqwest::Method::from_bytes(request.method.as_deref().unwrap_or("GET").as_bytes()) {
+            Ok(method) => method,
+            Err(error) => return Fetched::Invalid(error.to_string()),
+        };
+        let network = self.network();
+        let client = match route(network.mode, host_kind(host)) {
+            Route::Direct => &network.direct.icann,
+            Route::Tor => &network.tor.icann,
+            Route::Refused => return Fetched::Unreachable(format!("{host} is reachable only over Tor, which is off")),
+        };
+        let mut builder = client.request(method, url.clone()).timeout(DEFAULT_TIMEOUT);
+        for (name, value) in &request.headers {
+            builder = builder.header(name, value);
+        }
+        if !body.is_empty() {
+            builder = builder.body(body);
+        }
+        let response = match builder.send().await {
+            Ok(response) => response,
+            Err(error) if error.is_builder() => return Fetched::Invalid(describe(&error)),
+            Err(error) => return Fetched::Unreachable(describe(&error)),
+        };
+        let status = response.status().as_u16();
+        if status == 429 {
+            return Fetched::RateLimited {
+                retry_after_ms: retry_after_ms(response.headers()),
+            };
+        }
+        match read_capped(response, DEFAULT_MAX_BYTES).await {
+            Ok(Some(body)) => Fetched::Response { status, body },
+            Ok(None) => Fetched::TooLarge { status },
+            Err(error) => Fetched::Unreachable(describe(&error)),
+        }
     }
 
     pub(crate) fn unsubscribe(&self, id: &str) {

@@ -1,7 +1,7 @@
 //! Reads against real homeservers. Ignored by default; each test names the variables it needs.
 //!
-//! - `PUBKY_LIVE_USER`: a user on a public homeserver, with a file at `PUBKY_LIVE_PATH`
-//!   (default `/pub/pubky.app/profile.json`).
+//! - `PUBKY_LIVE_USER`: a user on a public homeserver. With `PUBKY_LIVE_PATH`, a file that user has, the read must
+//!   return it; without, `/pub/pubky.app/profile.json` is read and any status passes.
 //! - `PUBKY_LIVE_ONION_USER`: a user whose homeserver publishes only an onion endpoint (`endpoint_mode = "tor_only"`),
 //!   so nothing but Arti can answer; needs the real Tor network.
 //! - `PUBKY_LIVE_ONION_URL`: an onion site to fetch after a cold Arti bootstrap (default: the Tor Project's).
@@ -84,17 +84,29 @@ async fn read_path(net: &Transport, user: &str) {
         .unwrap();
     println!("event page: {} bytes", page.len());
 
-    let path = env("PUBKY_LIVE_PATH").unwrap_or_else(|| "/pub/pubky.app/profile.json".into());
+    let named = env("PUBKY_LIVE_PATH");
+    let path = named.clone().unwrap_or_else(|| "/pub/pubky.app/profile.json".into());
     let owner_addressed = format!("pubky://{user}{path}");
     let homeserver_addressed = format!("https://{}/storage/{user}{path}", resolved.homeserver);
     let answers = net
         .get_many(vec![get(owner_addressed), get(homeserver_addressed)])
         .await;
-    for answer in &answers {
+    let mut bodies = Vec::new();
+    for answer in answers {
         match answer {
-            Fetched::Response { status, body } => println!("{status}: {} bytes", body.len()),
+            Fetched::Response { status, body } => {
+                println!("{status}: {} bytes", body.len());
+                bodies.push((status, body));
+            }
             other => panic!("read failed: {other:?}"),
         }
+    }
+    // A path the user is known to have must come back whole, the same both ways.
+    if named.is_some() {
+        assert_eq!(bodies[0].0, 200, "{path}");
+        assert!(!bodies[0].1.is_empty(), "{path} came back empty");
+        assert_eq!(bodies[0], bodies[1], "both addressings read the same file");
+        println!("{path}: {}", String::from_utf8_lossy(&bodies[0].1));
     }
 }
 

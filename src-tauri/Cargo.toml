@@ -13,6 +13,13 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build.workspace = true
+# The build hashes each export's inline scripts for its CSP.
+sha2 = "0.10"
+base64 = "0.22"
+
+[dev-dependencies]
+sha2 = "0.10"
+base64 = "0.22"
 
 [dependencies]
 tauri.workspace = true
@@ -22,6 +29,8 @@ tauri-plugin-pubky.workspace = true
 tauri-plugin-opener = "2.7"
 tauri-plugin-notification = "2.8"
 tauri-plugin-deep-link = "2.6"
+tauri-plugin-dialog = "2.9"
+tauri-plugin-fs = "2.8"
 include_dir = "0.7"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]

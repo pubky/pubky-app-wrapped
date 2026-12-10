@@ -39,14 +39,24 @@ Arti bootstraps at launch from the app data dir behind a loopback SOCKS listener
 `storage_get_many`, with `request_cancel` and `low` priority queued behind other reads) run on the plugin's own
 reqwest clients: `.onion` endpoints through Arti, the rest direct or, in "everything" mode, through Arti too.
 
-Sign-in (`auth_start`, `auth_cancel`, `session_get`, `session_signout`) and owned storage (`storage_put`,
-`storage_delete`, `storage_list` and the lock commands, each checked against the calling window's write scope) run on
-the Rust SDK's grant flow. The SDK takes no proxy yet, so this traffic is direct in "onion-only" and "off" and refused
-with `tor-unsupported` in "everything" (`sessionTraffic` in `tor_status`). `docs/sdk-proxy-pr.md` lists the SDK
-change that lifts this. The grant credential is kept in the OS credential store (Keychain, Credential Manager,
-Secret Service, Android Keystore-encrypted preferences) and restored at launch; without a store the session lasts
-until the app quits (`persisted: false`). `service_fetch`, media and files still return `not-implemented`. The scheme
-handler serves the export with a placeholder CSP. Design notes live outside this repo for now.
+Sign-in (`auth_start`, `auth_resume`, `auth_cancel`, `session_get`, `session_watch`, `session_signout`) and owned
+storage (`storage_put`, `storage_delete`, `storage_list` and the lock commands, each checked against the calling
+window's write scope) run on the Rust SDK's grant flow. The SDK takes no proxy yet, so this traffic is direct in
+"onion-only" and "off" and refused with `tor-unsupported` in "everything" (`sessionTraffic` in `tor_status`).
+`docs/sdk-proxy-pr.md` lists the SDK change that lifts this. The grant credential and a sign-in still waiting for its
+signer are kept in the OS credential store (Keychain, Credential Manager, Secret Service, Android Keystore-encrypted
+preferences): the session is restored at launch and a pending sign-in resumes, the page reattaching with
+`auth_resume`. Without a store both last until the app quits (`persisted: false`). `session_watch` streams the session
+on every change, for the contract's `onChange`.
 
-Tests against real homeservers and the Tor network are ignored tests (`crates/tauri-plugin-pubky/src/live.rs` lists
-their variables); the `live` CI job runs them and never blocks.
+`service_fetch` reaches only the origins in the calling app's registry entry (homegate, from the same
+`PUBKY_RUNTIME_HOMEGATE_URL` the export bakes in, so the shell needs it at compile time too), routed by Tor mode like
+reads. `/_pubky/` media goes from the scheme handler to the page (`media_serve`, answered with `media_respond`), and
+answers are kept on disk until sign-out. `file_save` opens the OS save dialog from Rust. The scheme handler serves each
+page with a CSP that lists the hashes of exactly its inline scripts, computed at build time from the export
+(`src-tauri/build.rs`); no `'unsafe-inline'` for scripts.
+
+The session runs end to end in CI against an in-process `pubky-testnet` with a test signer
+(`crates/tauri-plugin-pubky/src/testnet.rs`, needs Postgres), once with a Secret Service and once without. Tests
+against real homeservers and the Tor network are ignored tests (`crates/tauri-plugin-pubky/src/live.rs` lists their
+variables); the `live` CI job runs them and never blocks.

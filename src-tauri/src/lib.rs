@@ -1,6 +1,8 @@
 mod apps;
+#[cfg(test)]
+mod csp;
 
-use apps::APPS;
+use apps::{APPS, MEDIA_PREFIX};
 #[cfg(desktop)]
 use tauri::Manager;
 use tauri::{Emitter, WebviewUrl, WebviewWindowBuilder};
@@ -34,19 +36,33 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        // For the plugin's file save; no window's capability names their commands.
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_pubky::init(
             APPS.iter()
                 .map(|app| AppScope {
                     label: app.label,
                     write_prefixes: app.write_prefixes,
+                    service_origins: app.service_origins,
                 })
                 .collect(),
             AUTH_CLIENT_ID,
         ));
 
     for app in APPS {
-        builder = builder.register_asynchronous_uri_scheme_protocol(app.scheme, move |_ctx, request, responder| {
-            responder.respond(app.serve(request.uri().path()));
+        builder = builder.register_asynchronous_uri_scheme_protocol(app.scheme, move |ctx, request, responder| {
+            let uri = request.uri();
+            if !uri.path().starts_with(MEDIA_PREFIX) {
+                responder.respond(app.serve(uri.path()));
+                return;
+            }
+            // The page answers from its own index, which can take a network read.
+            let path = uri.path_and_query().map_or(uri.path(), |p| p.as_str()).to_string();
+            let handle = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(app.media(tauri_plugin_pubky::media(&handle, app.label, &path).await));
+            });
         });
     }
 
