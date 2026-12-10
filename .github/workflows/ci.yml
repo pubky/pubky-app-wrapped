@@ -88,7 +88,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pubky-app-${{ matrix.os }}
-          path: target/release/bundle/
+          # The installers only, not the staging trees Tauri leaves next to them.
+          path: |
+            target/release/bundle/*/*.deb
+            target/release/bundle/*/*.rpm
+            target/release/bundle/*/*.AppImage
+            target/release/bundle/*/*.dmg
+            target/release/bundle/*/*.msi
+            target/release/bundle/*/*.exe
           if-no-files-found: error
 
   android:
@@ -127,5 +134,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pubky-app-android
-          path: src-tauri/gen/android/app/build/outputs/apk/
+          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
