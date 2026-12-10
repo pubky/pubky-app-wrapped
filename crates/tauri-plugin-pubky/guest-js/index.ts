@@ -5,7 +5,17 @@ const cmd = (name: string) => `plugin:pubky|${name}`;
 const ARGS_HEADER = 'pubky-args';
 
 export interface PluginError {
-  kind: 'not-implemented' | 'no-session' | 'out-of-scope' | 'unknown-app' | 'invalid-input' | 'unreachable' | 'rate-limited' | 'sdk';
+  kind:
+    | 'not-implemented'
+    | 'no-session'
+    | 'out-of-scope'
+    | 'unknown-app'
+    | 'invalid-input'
+    | 'unreachable'
+    | 'rate-limited'
+    | 'too-large'
+    | 'internal'
+    | 'sdk';
   message: string;
   retryAfterMs: number | null;
 }
@@ -70,9 +80,15 @@ export interface FetchResult {
   body: Uint8Array;
 }
 
-export type ManyResult = { kind: 'ok'; status: number; body: Uint8Array } | { kind: 'too-large' } | { kind: 'failed'; status: number };
+export type ManyResult =
+  | { kind: 'ok'; status: number; body: Uint8Array }
+  | { kind: 'too-large'; status: number }
+  | { kind: 'unreachable'; message: string }
+  | { kind: 'rate-limited'; retryAfterMs: number | null }
+  | { kind: 'invalid'; message: string };
 
-const MANY_KINDS = ['ok', 'too-large', 'failed'] as const;
+const MANY_KINDS = ['ok', 'too-large', 'unreachable', 'rate-limited', 'invalid'] as const;
+const text = new TextDecoder();
 
 /** `u16 status` then the body. */
 function readStatusBody(buffer: ArrayBuffer): FetchResult {
@@ -80,7 +96,10 @@ function readStatusBody(buffer: ArrayBuffer): FetchResult {
   return { status: view.getUint16(0), body: new Uint8Array(buffer, 2) };
 }
 
-/** Per request `u8 kind, u16 status, u32 len, bytes`, in request order. */
+/**
+ * Per request `u8 kind, u16 status, u32 len, bytes`, in request order. A rate-limited item's bytes are its
+ * `Retry-After` as a `u32` of milliseconds, when the homeserver sent one; failures carry their message.
+ */
 function readFrame(buffer: ArrayBuffer): ManyResult[] {
   const view = new DataView(buffer);
   const out: ManyResult[] = [];
@@ -90,7 +109,23 @@ function readFrame(buffer: ArrayBuffer): ManyResult[] {
     const len = view.getUint32(at + 3);
     const body = new Uint8Array(buffer, at + 7, len);
     at += 7 + len;
-    out.push(kind === 'ok' ? { kind, status, body } : kind === 'failed' ? { kind, status } : { kind });
+    switch (kind) {
+      case 'ok':
+        out.push({ kind, status, body });
+        break;
+      case 'too-large':
+        out.push({ kind, status });
+        break;
+      case 'rate-limited':
+        out.push({ kind, retryAfterMs: len === 4 ? new DataView(buffer, body.byteOffset, 4).getUint32(0) : null });
+        break;
+      case 'unreachable':
+      case 'invalid':
+        out.push({ kind, message: text.decode(body) });
+        break;
+      default:
+        throw new Error(`unknown frame kind ${view.getUint8(at - 7 - len)}`);
+    }
   }
   return out;
 }

@@ -7,7 +7,11 @@ use tauri::{
 
 mod commands;
 mod error;
+mod frame;
+#[cfg(test)]
+mod live;
 mod models;
+mod net;
 mod scope;
 mod state;
 mod tor;
@@ -46,8 +50,17 @@ pub fn init<R: Runtime>(apps: Vec<AppScope>) -> TauriPlugin<R> {
             commands::file_save,
         ])
         .setup(move |app, _api| {
-            app.manage(PubkyState::new(apps)?);
+            install_crypto();
+            let state = PubkyState::new(apps)?;
+            let arti_dir = app.path().app_data_dir()?.join("arti");
+            tauri::async_runtime::spawn(state.tor.clone().run(arti_dir));
+            app.manage(state);
             Ok(())
         })
         .build()
+}
+
+/// Arti's rustls runtime takes the process default provider and panics without one; the SDK and reqwest use the same.
+fn install_crypto() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }

@@ -1,6 +1,8 @@
 //! The IPC surface. Bytes cross as raw bodies, never JSON arrays; streams use channels.
-//! Argument names are the JS keys (camelCased by Tauri), so stubs keep them and silence the lint instead.
-#![allow(unused_variables)]
+#![allow(
+    unused_variables,
+    reason = "argument names are the JS keys (camelCased by Tauri), so the stubs keep them until implemented"
+)]
 
 use tauri::{
     Runtime, State, Webview,
@@ -10,7 +12,7 @@ use tauri::{
 use crate::{
     AuthEvent, AuthRequest, AuthStarted, Error, EventPageRequest, EventSubscription, GetRequest, ListRequest,
     LockHandle, LockResult, PubkyState, ResolvedHomeserver, Result, SessionView, StatusResult, TorMode, TorStatus,
-    UrlRequest,
+    UrlRequest, frame, net,
 };
 
 /// Raw-body commands carry their JSON arguments in this header.
@@ -59,16 +61,28 @@ pub(crate) async fn session_signout(state: State<'_, PubkyState>) -> Result<()> 
 
 // Storage and network
 
-/// Body: status (u16 BE) then the bytes.
+/// Body: status (u16 BE) then the bytes. Too large, unreachable and rate limited come back as errors.
 #[tauri::command]
 pub(crate) async fn storage_get(state: State<'_, PubkyState>, request: GetRequest) -> Result<Response> {
-    Err(Error::NotImplemented("storage_get"))
+    match state.net.get(&request).await {
+        frame::Fetched::Response { status, body } => Ok(Response::new(frame::status_body(status, &body))),
+        frame::Fetched::TooLarge { .. } => Err(Error::TooLarge),
+        frame::Fetched::RateLimited { retry_after_ms } => Err(Error::RateLimited { retry_after_ms }),
+        frame::Fetched::Unreachable(message) => Err(Error::Unreachable(message)),
+        frame::Fetched::Invalid(message) => Err(Error::InvalidInput(message)),
+    }
 }
 
-/// One frame for all: per request `u8 kind, u16 status, u32 len, bytes`, in request order.
+/// One frame for all, in request order; see `frame::encode`. A failed item fails only itself.
 #[tauri::command]
 pub(crate) async fn storage_get_many(state: State<'_, PubkyState>, requests: Vec<GetRequest>) -> Result<Response> {
-    Err(Error::NotImplemented("storage_get_many"))
+    if requests.len() > net::MAX_BATCH {
+        return Err(Error::InvalidInput(format!(
+            "over {} reads in one batch",
+            net::MAX_BATCH
+        )));
+    }
+    Ok(Response::new(frame::encode(&state.net.get_many(requests).await)))
 }
 
 #[tauri::command]
@@ -122,7 +136,7 @@ pub(crate) async fn storage_unlock(state: State<'_, PubkyState>, lock: LockHandl
 /// The homeserver's event page body as it came; the app's decoder parses it.
 #[tauri::command]
 pub(crate) async fn events_read(state: State<'_, PubkyState>, request: EventPageRequest) -> Result<Response> {
-    Err(Error::NotImplemented("events_read"))
+    Ok(Response::new(state.net.read_events(&request).await?))
 }
 
 #[tauri::command]
@@ -141,7 +155,7 @@ pub(crate) async fn events_unsubscribe(state: State<'_, PubkyState>, subscriptio
 
 #[tauri::command]
 pub(crate) async fn pkarr_resolve(state: State<'_, PubkyState>, user: String) -> Result<Option<ResolvedHomeserver>> {
-    Err(Error::NotImplemented("pkarr_resolve"))
+    state.net.resolve(&user).await
 }
 
 /// Only origins the calling app's config names (homegate, Locks server).
@@ -164,17 +178,19 @@ pub(crate) async fn request_cancel(state: State<'_, PubkyState>, request_id: Str
 
 #[tauri::command]
 pub(crate) async fn tor_status(state: State<'_, PubkyState>) -> Result<TorStatus> {
-    Ok(state.tor.status().await)
+    Ok(state.tor.status())
 }
 
 #[tauri::command]
 pub(crate) async fn tor_set_mode(state: State<'_, PubkyState>, mode: TorMode) -> Result<()> {
-    state.tor.set_mode(mode).await
+    state.net.set_mode(mode)
 }
 
+/// Sends the status now and on every change: bootstrap progress, readiness, errors and mode.
 #[tauri::command]
 pub(crate) async fn tor_watch(state: State<'_, PubkyState>, on_status: Channel<TorStatus>) -> Result<()> {
-    Err(Error::NotImplemented("tor_watch"))
+    state.tor.watch(on_status);
+    Ok(())
 }
 
 // Media and files

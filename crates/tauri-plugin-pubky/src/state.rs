@@ -1,24 +1,23 @@
-use tokio::sync::RwLock;
+use std::sync::Arc;
 
-use crate::{AppScope, Error, Result, tor::Tor};
+use crate::{
+    AppScope, Error, Result,
+    net::{PkarrConfig, Transport},
+    tor::Tor,
+};
 
-/// One per process: every app window shares the SDK client, the Tor client and the session.
+/// One per process: every app window shares the Tor client, the transport and, later, the session.
 pub struct PubkyState {
     apps: Vec<AppScope>,
-    pub(crate) sdk: pubky::Pubky,
-    pub(crate) session: RwLock<Option<pubky::PubkySession>>,
-    pub(crate) tor: Tor,
+    pub(crate) tor: Arc<Tor>,
+    pub(crate) net: Transport,
 }
 
 impl PubkyState {
     pub fn new(apps: Vec<AppScope>) -> Result<Self> {
-        // The SDK gains its proxy once Tor is up; see ARCHITECTURE section 5 for the builder option it needs upstream.
-        Ok(Self {
-            apps,
-            sdk: pubky::Pubky::new()?,
-            session: RwLock::new(None),
-            tor: Tor::default(),
-        })
+        let tor = Arc::new(Tor::new()?);
+        let net = Transport::new(tor.clone(), PkarrConfig::default())?;
+        Ok(Self { apps, tor, net })
     }
 
     /// The app behind the calling window.

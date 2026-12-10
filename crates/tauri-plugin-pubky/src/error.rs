@@ -19,6 +19,10 @@ pub enum Error {
     Unreachable(String),
     #[error("rate limited")]
     RateLimited { retry_after_ms: Option<u64> },
+    #[error("larger than maxBytes")]
+    TooLarge,
+    #[error("internal: {0}")]
+    Internal(String),
     #[error(transparent)]
     Sdk(#[from] pubky::Error),
 }
@@ -33,6 +37,8 @@ impl Error {
             Error::InvalidInput(_) => "invalid-input",
             Error::Unreachable(_) => "unreachable",
             Error::RateLimited { .. } => "rate-limited",
+            Error::TooLarge => "too-large",
+            Error::Internal(_) => "internal",
             Error::Sdk(_) => "sdk",
         }
     }

@@ -34,5 +34,10 @@ requires; CI sets the staging ones (`.github/workflows/ci.yml`). Linux needs `li
 
 ## Status
 
-Scaffold. Every plugin command except `tor_status` returns `not-implemented`. The scheme handler serves the export
-with a placeholder CSP. Design notes live outside this repo for now.
+The read path works: Arti bootstraps at launch from the app data dir behind a loopback SOCKS listener (`tor_status`,
+`tor_watch`, `tor_set_mode`), and `pkarr_resolve`, `events_read`, `storage_get` and `storage_get_many` read public
+data, `.onion` endpoints through Arti, the rest direct or, in "everything" mode, through Arti too. Sessions, writes,
+event subscriptions, media and files still return `not-implemented`. The scheme handler serves the export with a
+placeholder CSP. Design notes live outside this repo for now.
+
+Reads against real homeservers are ignored tests; see `crates/tauri-plugin-pubky/src/live.rs` for the variables.
