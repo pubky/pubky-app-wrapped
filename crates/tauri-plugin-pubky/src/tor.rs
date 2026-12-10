@@ -26,7 +26,7 @@ use tokio::{
 use tor_rtcompat::PreferredRuntime;
 use tor_socksproto::{Buffer, Handshake, NextStep, SocksAddr, SocksAuth, SocksCmd, SocksProxyHandshake, SocksStatus};
 
-use crate::{Error, Result, TorMode, TorStatus};
+use crate::{Error, Result, SessionTraffic, TorMode, TorStatus};
 
 /// A slow or silent local client must not hold a task forever.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -79,7 +79,10 @@ impl Tor {
     }
 
     pub(crate) fn set_mode(&self, mode: TorMode) {
-        self.status.send_modify(|status| status.mode = mode);
+        self.status.send_modify(|status| {
+            status.mode = mode;
+            status.session_traffic = SessionTraffic::for_mode(mode);
+        });
     }
 
     /// Sends the current status, then every change, until the page drops the channel.

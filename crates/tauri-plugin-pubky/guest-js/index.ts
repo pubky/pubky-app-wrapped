@@ -8,16 +8,24 @@ export interface PluginError {
   kind:
     | 'not-implemented'
     | 'no-session'
+    | 'session-expired'
+    | 'auth'
     | 'out-of-scope'
     | 'unknown-app'
     | 'invalid-input'
     | 'unreachable'
     | 'rate-limited'
+    | 'http'
     | 'too-large'
+    | 'canceled'
+    /** Sign-in and owned storage are refused in "everything" mode until the Rust SDK can use Tor. */
+    | 'tor-unsupported'
     | 'internal'
     | 'sdk';
   message: string;
   retryAfterMs: number | null;
+  /** The homeserver's status, for `http`. */
+  status: number | null;
 }
 
 export interface SessionView {
@@ -26,11 +34,19 @@ export interface SessionView {
   capabilities: string;
   clientId: string;
   grantId: string | null;
+  /** Unix seconds. */
   expiresAt: number | null;
+  /** False when no OS credential store took the credential: the session ends with the app. */
+  persisted: boolean;
 }
 
+/** The capabilities are not the page's to choose: the plugin asks for every hosted app's scopes. */
 export interface AuthRequest {
   purpose: 'signin' | 'signup' | 'upgrade';
+  /** The homeserver public key a signup creates the account on. */
+  homeserver?: string;
+  /** HTTP relay inbox base; the Rust SDK's default when absent. */
+  relay?: string;
   inviteCode?: string;
   expectedSigner?: string;
   xCallback?: { source: string; success: string; error: string; cancel: string };
@@ -64,6 +80,7 @@ export interface EventPageRequest {
   paths: string[];
   limit: number;
   reverse?: boolean;
+  requestId?: string;
 }
 
 export type TorMode = 'onion-only' | 'everything' | 'off';
@@ -73,6 +90,8 @@ export interface TorStatus {
   bootstrap: number;
   ready: boolean;
   error: string | null;
+  /** Sign-in and owned storage go direct whatever the mode, and are refused in "everything". */
+  sessionTraffic: 'direct' | 'refused';
 }
 
 export interface FetchResult {
@@ -85,9 +104,10 @@ export type ManyResult =
   | { kind: 'too-large'; status: number }
   | { kind: 'unreachable'; message: string }
   | { kind: 'rate-limited'; retryAfterMs: number | null }
-  | { kind: 'invalid'; message: string };
+  | { kind: 'invalid'; message: string }
+  | { kind: 'canceled' };
 
-const MANY_KINDS = ['ok', 'too-large', 'unreachable', 'rate-limited', 'invalid'] as const;
+const MANY_KINDS = ['ok', 'too-large', 'unreachable', 'rate-limited', 'invalid', 'canceled'] as const;
 const text = new TextDecoder();
 
 /** `u16 status` then the body. */
@@ -122,6 +142,9 @@ function readFrame(buffer: ArrayBuffer): ManyResult[] {
       case 'unreachable':
       case 'invalid':
         out.push({ kind, message: text.decode(body) });
+        break;
+      case 'canceled':
+        out.push({ kind });
         break;
       default:
         throw new Error(`unknown frame kind ${view.getUint8(at - 7 - len)}`);
@@ -159,9 +182,22 @@ export const storage = {
 
 export const events = {
   read: async (request: EventPageRequest) => new Uint8Array(await invoke<ArrayBuffer>(cmd('events_read'), { request })),
-  async subscribe(request: { user: string; paths: string[] }, onChunk: (chunk: Uint8Array) => void) {
+  /**
+   * A live `/events-stream` of public paths, as raw body chunks for the app's incremental decoder. `onEnd` runs when
+   * the stream closes, including when a Tor mode switch closed it; reopen from the last cursor.
+   */
+  async subscribe(
+    request: { user: string; cursor?: string | null; paths: string[] },
+    onChunk: (chunk: Uint8Array) => void,
+    onEnd: () => void,
+  ) {
     const channel = new Channel<number[] | ArrayBuffer>();
-    channel.onmessage = (chunk) => onChunk(chunk instanceof ArrayBuffer ? new Uint8Array(chunk) : Uint8Array.from(chunk));
+    channel.onmessage = (data) => {
+      const chunk = data instanceof ArrayBuffer ? new Uint8Array(data) : Uint8Array.from(data);
+      // The plugin never sends an empty chunk except to mark the end.
+      if (chunk.byteLength === 0) onEnd();
+      else onChunk(chunk);
+    };
     const id = await invoke<string>(cmd('events_subscribe'), { request, onChunk: channel });
     return () => invoke<void>(cmd('events_unsubscribe'), { subscriptionId: id });
   },

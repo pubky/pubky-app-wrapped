@@ -7,17 +7,25 @@
 use std::{
     collections::HashMap,
     future::Future,
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-use futures_util::{StreamExt, stream};
+use futures_util::{
+    StreamExt,
+    future::{AbortHandle, Abortable},
+    stream,
+};
 use pubky::pkarr::{self, ResolvePolicy, SignedPacket, dns::rdata::RData, errors::ResolveError};
 use reqwest::{Url, header::HeaderMap};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tokio::sync::Notify;
 
 use crate::{
-    Error, EventPageRequest, GetRequest, ResolvedHomeserver, Result, TorMode,
+    Error, EventPageRequest, EventSubscription, GetRequest, Priority, ResolvedHomeserver, Result, TorMode,
     frame::Fetched,
     tor::{SocksEndpoint, Tor},
 };
@@ -34,6 +42,8 @@ const EVENTS_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const GOOD_TARGET_TTL: Duration = Duration::from_secs(60);
 /// Reads in flight per homeserver, shared by every batch and window.
 const PER_HOST: usize = 8;
+/// Waiting for the response headers of a live event stream; the body itself has no deadline.
+const STREAM_HEADERS: Duration = Duration::from_secs(60);
 /// Reads in flight per batch, across hosts.
 const PER_BATCH: usize = 64;
 pub(crate) const MAX_BATCH: usize = 4096;
@@ -201,6 +211,20 @@ pub(crate) fn parse_address(input: &str) -> Result<Address> {
     Ok(Address { authority, path })
 }
 
+/// A live `/events-stream` of one user, the same query the web app sends.
+pub(crate) fn live_events_path(request: &EventSubscription) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    match &request.cursor {
+        Some(cursor) => query.append_pair("user", &format!("{}:{cursor}", request.user)),
+        None => query.append_pair("user", &request.user),
+    };
+    query.append_pair("live", "true");
+    for path in &request.paths {
+        query.append_pair("path", path);
+    }
+    format!("/events-stream?{}", query.finish())
+}
+
 /// One page of `/events-stream`, the same query the web app sends, so the page's decoder reads the answer as is.
 pub(crate) fn events_path(request: &EventPageRequest) -> String {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
@@ -257,8 +281,34 @@ async fn read_capped(mut response: reqwest::Response, max: u64) -> reqwest::Resu
     Ok(Some(body))
 }
 
+/// An event stream answer that is not 2xx, as the error the page branches on.
+fn check_stream_status(response: reqwest::Response) -> Result<reqwest::Response> {
+    let status = response.status();
+    if status.as_u16() == 429 {
+        return Err(Error::RateLimited {
+            retry_after_ms: retry_after_ms(response.headers()),
+        });
+    }
+    if !status.is_success() {
+        let message = format!("homeserver answered {status}");
+        return Err(if status.is_server_error() {
+            Error::Unreachable(message)
+        } else {
+            Error::InvalidInput(message)
+        });
+    }
+    Ok(response)
+}
+
+/// 128 random bits as hex, for ids the page hands back.
+pub(crate) fn random_id() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| Error::Internal(e.to_string()))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// The error and its causes, since reqwest's own message hides why a connect failed.
-fn describe(error: &dyn std::error::Error) -> String {
+pub(crate) fn describe(error: &dyn std::error::Error) -> String {
     let mut message = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {
@@ -288,10 +338,63 @@ where
     out.into_iter().flatten().collect()
 }
 
-/// A cap on reads in flight per host.
+/// A cap on reads in flight per host, where a `low` read waits while any `auto` read for that host waits, and takes
+/// at most half the slots, so background reads never hold up what the user is looking at.
 pub(crate) struct HostLimits {
     per_host: usize,
-    hosts: Mutex<HashMap<String, Arc<Semaphore>>>,
+    hosts: Mutex<HashMap<String, Arc<HostGate>>>,
+}
+
+#[derive(Default)]
+struct HostGate {
+    state: Mutex<GateState>,
+    freed: Notify,
+}
+
+#[derive(Default)]
+struct GateState {
+    running: usize,
+    running_low: usize,
+    auto_waiting: usize,
+}
+
+impl HostGate {
+    fn state(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Holds one slot of a host until dropped.
+pub(crate) struct HostPermit {
+    gate: Arc<HostGate>,
+    low: bool,
+}
+
+impl Drop for HostPermit {
+    fn drop(&mut self) {
+        let mut state = self.gate.state();
+        state.running -= 1;
+        if self.low {
+            state.running_low -= 1;
+        }
+        drop(state);
+        self.gate.freed.notify_waiters();
+    }
+}
+
+/// Counts an `auto` read as waiting until it gets its slot or is dropped, so a canceled read never blocks `low` ones.
+struct AutoWaiting {
+    gate: Arc<HostGate>,
+    waiting: bool,
+}
+
+impl Drop for AutoWaiting {
+    fn drop(&mut self) {
+        if self.waiting {
+            self.gate.state().auto_waiting -= 1;
+            self.gate.freed.notify_waiters();
+        }
+    }
 }
 
 impl HostLimits {
@@ -302,19 +405,101 @@ impl HostLimits {
         }
     }
 
-    pub(crate) async fn acquire(&self, host: &str) -> OwnedSemaphorePermit {
-        let semaphore = self
+    pub(crate) async fn acquire(&self, host: &str, priority: Priority) -> HostPermit {
+        let gate = self
             .hosts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .entry(host.to_string())
-            .or_insert_with(|| Arc::new(Semaphore::new(self.per_host)))
+            .or_default()
             .clone();
-        semaphore
-            .acquire_owned()
-            .await
-            .expect("host semaphores are never closed")
+        let low = priority == Priority::Low;
+        let low_cap = (self.per_host / 2).max(1);
+        let mut waiting = AutoWaiting {
+            gate: gate.clone(),
+            waiting: !low,
+        };
+        if !low {
+            gate.state().auto_waiting += 1;
+        }
+        loop {
+            // Registered before the check, so a slot freed in between still wakes this task.
+            let mut freed = std::pin::pin!(gate.freed.notified());
+            freed.as_mut().enable();
+            {
+                let mut state = gate.state();
+                let free = state.running < self.per_host;
+                let admitted = if low {
+                    free && state.auto_waiting == 0 && state.running_low < low_cap
+                } else {
+                    free
+                };
+                if admitted {
+                    state.running += 1;
+                    if low {
+                        state.running_low += 1;
+                    } else {
+                        state.auto_waiting -= 1;
+                        waiting.waiting = false;
+                    }
+                    return HostPermit {
+                        gate: gate.clone(),
+                        low,
+                    };
+                }
+            }
+            freed.await;
+        }
     }
+}
+
+/// Reads the page may stop by id. Several reads may share one id; a cancel stops them all.
+#[derive(Default)]
+pub(crate) struct Cancels {
+    next: AtomicU64,
+    running: Mutex<HashMap<String, Vec<(u64, AbortHandle)>>>,
+}
+
+impl Cancels {
+    /// `None` when canceled.
+    pub(crate) async fn run<F: Future>(&self, id: Option<&str>, f: F) -> Option<F::Output> {
+        let Some(id) = id else {
+            return Some(f.await);
+        };
+        let (handle, registration) = AbortHandle::new_pair();
+        let token = self.next.fetch_add(1, Ordering::Relaxed);
+        self.lock().entry(id.to_string()).or_default().push((token, handle));
+        let output = Abortable::new(f, registration).await.ok();
+        let mut running = self.lock();
+        if let Some(handles) = running.get_mut(id) {
+            handles.retain(|(t, _)| *t != token);
+            if handles.is_empty() {
+                running.remove(id);
+            }
+        }
+        output
+    }
+
+    pub(crate) fn cancel(&self, id: &str) {
+        for (_, handle) in self.lock().remove(id).unwrap_or_default() {
+            handle.abort();
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<(u64, AbortHandle)>>> {
+        self.running.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// A live event stream: the task copying its body and the page's channel, to tell it the stream ended.
+struct Subscription {
+    task: tokio::task::AbortHandle,
+    channel: Channel,
+}
+
+/// An empty chunk tells the page its stream ended; real chunks are never empty.
+fn end_of_stream(channel: &Channel) {
+    let _ = channel.send(InvokeResponseBody::Raw(Vec::new()));
 }
 
 /// Network settings that survive a mode switch; `None` keeps pkarr's defaults.
@@ -428,12 +613,13 @@ impl Network {
         Ok(targets)
     }
 
-    /// Tries the homeserver's endpoints in order; only a failed connect moves on to the next.
+    /// Tries the homeserver's endpoints in order; only a failed connect moves on to the next. No `timeout` means the
+    /// body may take forever, for live streams.
     async fn send(
         &self,
         homeserver: &str,
         address: &Address,
-        timeout: Duration,
+        timeout: Option<Duration>,
         fresh: bool,
     ) -> Result<reqwest::Response> {
         let mut failure = String::new();
@@ -443,9 +629,10 @@ impl Network {
                 Route::Tor => self.tor.for_target(&target),
                 Route::Refused => continue,
             };
-            let mut request = client
-                .get(format!("{}{}", target.origin(homeserver), address.path))
-                .timeout(timeout);
+            let mut request = client.get(format!("{}{}", target.origin(homeserver), address.path));
+            if let Some(timeout) = timeout {
+                request = request.timeout(timeout);
+            }
             if let Authority::User(user) = &address.authority {
                 request = request.header("pubky-host", user);
             }
@@ -482,7 +669,7 @@ fn with_route(builder: reqwest::ClientBuilder, socks: Option<&SocksEndpoint>) ->
     }
 }
 
-fn icann_client(socks: Option<&SocksEndpoint>) -> Result<reqwest::Client> {
+pub(crate) fn icann_client(socks: Option<&SocksEndpoint>) -> Result<reqwest::Client> {
     // Mozilla roots rather than the platform verifier, which needs JNI setup on Android.
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -509,6 +696,7 @@ impl From<Error> for Fetched {
             Error::InvalidInput(message) => Fetched::Invalid(message),
             Error::RateLimited { retry_after_ms } => Fetched::RateLimited { retry_after_ms },
             Error::Unreachable(message) => Fetched::Unreachable(message),
+            Error::Canceled => Fetched::Canceled,
             other => Fetched::Unreachable(other.to_string()),
         }
     }
@@ -520,6 +708,8 @@ pub(crate) struct Transport {
     config: PkarrConfig,
     network: RwLock<Arc<Network>>,
     limits: HostLimits,
+    pub(crate) cancels: Cancels,
+    subscriptions: Arc<Mutex<HashMap<String, Subscription>>>,
 }
 
 impl Transport {
@@ -530,6 +720,8 @@ impl Transport {
             config,
             network: RwLock::new(Arc::new(network)),
             limits: HostLimits::new(PER_HOST),
+            cancels: Cancels::default(),
+            subscriptions: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -541,6 +733,18 @@ impl Transport {
         let network = Network::build(mode, self.tor.endpoint(), &self.config)?;
         *self.network.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(network);
         self.tor.set_mode(mode);
+        // An open stream keeps the route it was opened on; ending it makes the page reopen it on the new one.
+        let open: Vec<Subscription> = self
+            .subscriptions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .map(|(_, subscription)| subscription)
+            .collect();
+        for subscription in open {
+            subscription.task.abort();
+            end_of_stream(&subscription.channel);
+        }
         Ok(())
     }
 
@@ -562,6 +766,13 @@ impl Transport {
     }
 
     pub(crate) async fn get(&self, request: &GetRequest) -> Fetched {
+        self.cancels
+            .run(request.request_id.as_deref(), self.get_once(request))
+            .await
+            .unwrap_or(Fetched::Canceled)
+    }
+
+    async fn get_once(&self, request: &GetRequest) -> Fetched {
         let address = match parse_address(&request.url) {
             Ok(address) => address,
             Err(error) => return error.into(),
@@ -571,9 +782,9 @@ impl Transport {
             Ok(homeserver) => homeserver,
             Err(error) => return error.into(),
         };
-        let _permit = self.limits.acquire(&homeserver).await;
+        let _permit = self.limits.acquire(&homeserver, request.priority).await;
         let timeout = request.timeout_ms.map_or(DEFAULT_TIMEOUT, Duration::from_millis);
-        let response = match network.send(&homeserver, &address, timeout, request.fresh).await {
+        let response = match network.send(&homeserver, &address, Some(timeout), request.fresh).await {
             Ok(response) => response,
             Err(error) => return error.into(),
         };
@@ -590,11 +801,32 @@ impl Transport {
         }
     }
 
+    /// Answers in request order. `auto` reads start first, so `low` ones in the same batch never take their slots.
     pub(crate) async fn get_many(&self, requests: Vec<GetRequest>) -> Vec<Fetched> {
-        run_batch(requests, PER_BATCH, |request| async move { self.get(&request).await }).await
+        let mut indexed: Vec<(usize, GetRequest)> = requests.into_iter().enumerate().collect();
+        indexed.sort_by_key(|(_, request)| request.priority == Priority::Low);
+        let order: Vec<usize> = indexed.iter().map(|(index, _)| *index).collect();
+        let answers = run_batch(
+            indexed,
+            PER_BATCH,
+            |(_, request)| async move { self.get(&request).await },
+        )
+        .await;
+        let mut out: Vec<Option<Fetched>> = std::iter::repeat_with(|| None).take(answers.len()).collect();
+        for (index, answer) in order.into_iter().zip(answers) {
+            out[index] = Some(answer);
+        }
+        out.into_iter().flatten().collect()
     }
 
     pub(crate) async fn read_events(&self, request: &EventPageRequest) -> Result<Vec<u8>> {
+        self.cancels
+            .run(request.request_id.as_deref(), self.read_events_once(request))
+            .await
+            .unwrap_or(Err(Error::Canceled))
+    }
+
+    async fn read_events_once(&self, request: &EventPageRequest) -> Result<Vec<u8>> {
         if let Some(bad) = std::iter::once(&request.homeserver)
             .chain(request.users.iter().map(|user| &user.user))
             .find(|key| !is_key(key))
@@ -607,26 +839,81 @@ impl Transport {
         };
         let response = self
             .network()
-            .send(&request.homeserver, &address, DEFAULT_TIMEOUT, true)
+            .send(&request.homeserver, &address, Some(DEFAULT_TIMEOUT), true)
             .await?;
-        let status = response.status();
-        if status.as_u16() == 429 {
-            return Err(Error::RateLimited {
-                retry_after_ms: retry_after_ms(response.headers()),
-            });
-        }
-        if !status.is_success() {
-            let message = format!("homeserver answered {status}");
-            return Err(if status.is_server_error() {
-                Error::Unreachable(message)
-            } else {
-                Error::InvalidInput(message)
-            });
-        }
+        let response = check_stream_status(response)?;
         read_capped(response, EVENTS_MAX_BYTES)
             .await
             .map_err(|e| Error::Unreachable(describe(&e)))?
             .ok_or_else(|| Error::Unreachable("event page over 16 MiB".into()))
+    }
+
+    /// Opens a live event stream and copies its body to `channel` as it arrives; an empty chunk marks the end.
+    /// Public paths only: the request is anonymous, as on the web.
+    pub(crate) async fn subscribe(&self, request: &EventSubscription, channel: Channel) -> Result<String> {
+        if !is_key(&request.user) {
+            return Err(Error::InvalidInput(format!("not a public key: {}", request.user)));
+        }
+        if let Some(path) = request.paths.iter().find(|path| !path.starts_with("/pub/")) {
+            return Err(Error::InvalidInput(format!(
+                "live streams take public paths only: {path}"
+            )));
+        }
+        let network = self.network();
+        let user = Address {
+            authority: Authority::User(request.user.clone()),
+            path: "/".into(),
+        };
+        let homeserver = network.homeserver(&user).await?;
+        let address = Address {
+            authority: Authority::Homeserver(homeserver.clone()),
+            path: live_events_path(request),
+        };
+        let response = tokio::time::timeout(STREAM_HEADERS, network.send(&homeserver, &address, None, true))
+            .await
+            .map_err(|_| Error::Unreachable("no event stream headers within 60 s".into()))??;
+        let mut response = check_stream_status(response)?;
+
+        let id = random_id()?;
+        let subscriptions = self.subscriptions.clone();
+        let task = tokio::spawn({
+            let (id, channel) = (id.clone(), channel.clone());
+            async move {
+                while let Ok(Some(chunk)) = response.chunk().await {
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    if channel.send(InvokeResponseBody::Raw(chunk.to_vec())).is_err() {
+                        break;
+                    }
+                }
+                let ended = subscriptions.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                if let Some(subscription) = ended {
+                    end_of_stream(&subscription.channel);
+                }
+            }
+        });
+        self.subscriptions.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            id.clone(),
+            Subscription {
+                task: task.abort_handle(),
+                channel,
+            },
+        );
+        // The body may have ended before the entry existed, when the task found nothing to remove.
+        if task.is_finished() {
+            let ended = self.subscriptions.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            if let Some(subscription) = ended {
+                end_of_stream(&subscription.channel);
+            }
+        }
+        Ok(id)
+    }
+
+    pub(crate) fn unsubscribe(&self, id: &str) {
+        if let Some(subscription) = self.subscriptions.lock().unwrap_or_else(|e| e.into_inner()).remove(id) {
+            subscription.task.abort();
+        }
     }
 }
 
@@ -801,6 +1088,7 @@ mod tests {
             paths: vec!["/pub/pubky.app/".into()],
             limit: 100,
             reverse: true,
+            request_id: None,
         };
         assert_eq!(
             events_path(&request),
@@ -861,15 +1149,106 @@ mod tests {
         assert_eq!(peak.load(Ordering::SeqCst), 3);
     }
 
+    const SHORT: Duration = Duration::from_millis(30);
+
     #[tokio::test]
     async fn hosts_have_separate_limits() {
         let limits = HostLimits::new(2);
-        let _a1 = limits.acquire("a").await;
-        let _a2 = limits.acquire("a").await;
-        let blocked = tokio::time::timeout(Duration::from_millis(20), limits.acquire("a")).await;
+        let _a1 = limits.acquire("a", Priority::Auto).await;
+        let _a2 = limits.acquire("a", Priority::Auto).await;
+        let blocked = tokio::time::timeout(SHORT, limits.acquire("a", Priority::Auto)).await;
         assert!(blocked.is_err(), "a third read to the same host waits");
-        let other = tokio::time::timeout(Duration::from_millis(20), limits.acquire("b")).await;
+        let other = tokio::time::timeout(SHORT, limits.acquire("b", Priority::Auto)).await;
         assert!(other.is_ok(), "another host does not wait");
+    }
+
+    #[tokio::test]
+    async fn a_waiting_auto_read_goes_before_a_waiting_low_one() {
+        let limits = Arc::new(HostLimits::new(1));
+        let held = limits.acquire("a", Priority::Auto).await;
+        let low = tokio::spawn({
+            let limits = limits.clone();
+            async move { limits.acquire("a", Priority::Low).await }
+        });
+        tokio::time::sleep(SHORT).await;
+        let auto = tokio::spawn({
+            let limits = limits.clone();
+            async move { limits.acquire("a", Priority::Auto).await }
+        });
+        tokio::time::sleep(SHORT).await;
+        drop(held);
+        let auto = tokio::time::timeout(SHORT * 10, auto)
+            .await
+            .expect("auto gets the slot")
+            .unwrap();
+        tokio::time::sleep(SHORT).await;
+        assert!(!low.is_finished(), "low waits while the slot is taken");
+        drop(auto);
+        tokio::time::timeout(SHORT * 10, low)
+            .await
+            .expect("then low gets it")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_canceled_auto_read_does_not_block_low_ones() {
+        let limits = HostLimits::new(1);
+        let held = limits.acquire("a", Priority::Auto).await;
+        assert!(
+            tokio::time::timeout(SHORT, limits.acquire("a", Priority::Auto))
+                .await
+                .is_err()
+        );
+        drop(held);
+        let low = tokio::time::timeout(SHORT, limits.acquire("a", Priority::Low)).await;
+        assert!(low.is_ok());
+    }
+
+    #[tokio::test]
+    async fn low_reads_take_at_most_half_the_slots() {
+        let limits = HostLimits::new(4);
+        let _l1 = limits.acquire("a", Priority::Low).await;
+        let _l2 = limits.acquire("a", Priority::Low).await;
+        assert!(
+            tokio::time::timeout(SHORT, limits.acquire("a", Priority::Low))
+                .await
+                .is_err()
+        );
+        assert!(
+            tokio::time::timeout(SHORT, limits.acquire("a", Priority::Auto))
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancel_stops_every_read_with_its_id() {
+        let cancels = Arc::new(Cancels::default());
+        let run = |id: &'static str| {
+            let cancels = cancels.clone();
+            tokio::spawn(async move { cancels.run(Some(id), tokio::time::sleep(Duration::from_secs(5))).await })
+        };
+        let (a1, a2, b) = (run("a"), run("a"), run("b"));
+        tokio::time::sleep(SHORT).await;
+        cancels.cancel("a");
+        assert_eq!(a1.await.unwrap(), None);
+        assert_eq!(a2.await.unwrap(), None);
+        assert!(!b.is_finished());
+        assert_eq!(cancels.run(None, async { 7 }).await, Some(7));
+    }
+
+    #[test]
+    fn live_streams_match_the_web_query() {
+        let user = key();
+        let request = EventSubscription {
+            user: user.clone(),
+            cursor: Some("9".into()),
+            paths: vec!["/pub/pubky.app/".into()],
+        };
+        assert_eq!(
+            live_events_path(&request),
+            format!("/events-stream?user={user}%3A9&live=true&path=%2Fpub%2Fpubky.app%2F")
+        );
     }
 
     /// A one-shot HTTP server answering `body` with the given headers.

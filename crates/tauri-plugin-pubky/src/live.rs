@@ -4,19 +4,27 @@
 //!   (default `/pub/pubky.app/profile.json`).
 //! - `PUBKY_LIVE_ONION_USER`: a user whose homeserver publishes only an onion endpoint (`endpoint_mode = "tor_only"`),
 //!   so nothing but Arti can answer; needs the real Tor network.
+//! - `PUBKY_LIVE_ONION_URL`: an onion site to fetch after a cold Arti bootstrap (default: the Tor Project's).
 //! - `PUBKY_LIVE_RELAYS` (comma separated) and `PUBKY_LIVE_BOOTSTRAP` (`host:port`, comma separated) point pkarr at
 //!   a testnet, such as the onion testbed's `http://localhost:15411` and `localhost:6881`.
 //!
 //! `cargo test -p tauri-plugin-pubky live -- --ignored --nocapture`
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use crate::{
     EventPageRequest, GetRequest, Priority, TorMode, UserCursor,
     frame::Fetched,
-    net::{PkarrConfig, Transport},
+    net::{PkarrConfig, Transport, icann_client},
     tor::Tor,
 };
+
+/// torproject.org's onion service.
+const TOR_PROJECT_ONION: &str = "http://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion/";
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
@@ -70,6 +78,7 @@ async fn read_path(net: &Transport, user: &str) {
             paths: vec!["/pub/".into()],
             limit: 5,
             reverse: false,
+            request_id: None,
         })
         .await
         .unwrap();
@@ -89,6 +98,64 @@ async fn read_path(net: &Transport, user: &str) {
     }
 }
 
+/// Waits for Arti to carry traffic, printing progress, and returns how long it took.
+async fn bootstrapped(tor: &Tor) -> Duration {
+    let started = Instant::now();
+    let mut last = None;
+    tokio::time::timeout(Duration::from_secs(300), async {
+        while !tor.status().ready {
+            let status = tor.status();
+            if last != Some(status.bootstrap) {
+                println!(
+                    "arti {:>3}% at {:.1} s {}",
+                    status.bootstrap,
+                    started.elapsed().as_secs_f64(),
+                    status.error.unwrap_or_default()
+                );
+                last = Some(status.bootstrap);
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("Arti bootstraps within five minutes");
+    let took = started.elapsed();
+    println!("arti ready after {:.1} s", took.as_secs_f64());
+    took
+}
+
+/// A cold bootstrap from an empty state dir, then one onion fetch through the plugin's SOCKS listener, as a page
+/// read of an onion homeserver would go.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Tor network"]
+async fn live_arti_onion_site() {
+    let url = env("PUBKY_LIVE_ONION_URL").unwrap_or_else(|| TOR_PROJECT_ONION.into());
+    crate::install_crypto();
+    let tor = Arc::new(Tor::new().unwrap());
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/arti-live-cold");
+    let _ = std::fs::remove_dir_all(&dir);
+    tokio::spawn(tor.clone().run(dir));
+    let cold = bootstrapped(&tor).await;
+
+    let client = icann_client(Some(tor.endpoint())).unwrap();
+    let started = Instant::now();
+    let response = client
+        .get(&url)
+        .timeout(Duration::from_secs(180))
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("{url}: {}", crate::net::describe(&e)));
+    let status = response.status();
+    let body = response.bytes().await.unwrap();
+    println!(
+        "cold bootstrap {:.1} s; {url} answered {status} with {} bytes in {:.1} s",
+        cold.as_secs_f64(),
+        body.len(),
+        started.elapsed().as_secs_f64()
+    );
+    assert!(status.is_success(), "{url}: {status}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the network and PUBKY_LIVE_USER"]
 async fn live_public_homeserver() {
@@ -105,17 +172,7 @@ async fn live_onion_homeserver() {
     // Kept across runs, so the second run starts warm.
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/arti-live");
     tokio::spawn(tor.clone().run(dir));
-    tokio::time::timeout(Duration::from_secs(300), async {
-        while !tor.status().ready {
-            if let Some(error) = tor.status().error.filter(|_| tor.status().bootstrap == 0) {
-                println!("arti: {error}");
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-    })
-    .await
-    .expect("Arti bootstraps within five minutes");
-    println!("arti ready");
+    bootstrapped(&tor).await;
 
     let path = env("PUBKY_LIVE_PATH").unwrap_or_else(|| "/pub/pubky.app/profile.json".into());
     net.set_mode(TorMode::Off).unwrap();

@@ -8,11 +8,13 @@ use tauri::{
 mod commands;
 mod error;
 mod frame;
+mod keychain;
 #[cfg(test)]
 mod live;
 mod models;
 mod net;
 mod scope;
+mod session;
 mod state;
 mod tor;
 
@@ -21,8 +23,9 @@ pub use models::*;
 pub use scope::AppScope;
 pub use state::PubkyState;
 
-/// The plugin, with the write scope of every app the shell hosts, keyed by window label.
-pub fn init<R: Runtime>(apps: Vec<AppScope>) -> TauriPlugin<R> {
+/// The plugin, with the write scope of every app the shell hosts, keyed by window label, and the client id signers
+/// show for the one grant those apps share.
+pub fn init<R: Runtime>(apps: Vec<AppScope>, client_id: &'static str) -> TauriPlugin<R> {
     Builder::new("pubky")
         .invoke_handler(tauri::generate_handler![
             commands::session_get,
@@ -51,9 +54,10 @@ pub fn init<R: Runtime>(apps: Vec<AppScope>) -> TauriPlugin<R> {
         ])
         .setup(move |app, _api| {
             install_crypto();
-            let state = PubkyState::new(apps)?;
+            let state = PubkyState::new(apps, client_id, &app.config().identifier)?;
             let arti_dir = app.path().app_data_dir()?.join("arti");
             tauri::async_runtime::spawn(state.tor.clone().run(arti_dir));
+            tauri::async_runtime::spawn(state.sessions.clone().load());
             app.manage(state);
             Ok(())
         })

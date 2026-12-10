@@ -17,6 +17,8 @@ pub(crate) enum Fetched {
     },
     Unreachable(String),
     Invalid(String),
+    /// Stopped by `request_cancel`.
+    Canceled,
 }
 
 pub(crate) const RESPONSE: u8 = 0;
@@ -24,6 +26,7 @@ pub(crate) const TOO_LARGE: u8 = 1;
 pub(crate) const UNREACHABLE: u8 = 2;
 pub(crate) const RATE_LIMITED: u8 = 3;
 pub(crate) const INVALID: u8 = 4;
+pub(crate) const CANCELED: u8 = 5;
 
 /// Per item `u8 kind, u16 status, u32 len, bytes`, big endian, in request order. A rate-limited item carries its
 /// `Retry-After` as a `u32` of milliseconds when the homeserver sent one; failures carry their message.
@@ -37,6 +40,7 @@ pub(crate) fn encode(items: &[Fetched]) -> Vec<u8> {
             Fetched::RateLimited { .. } => (RATE_LIMITED, 429),
             Fetched::Unreachable(_) => (UNREACHABLE, 0),
             Fetched::Invalid(_) => (INVALID, 0),
+            Fetched::Canceled => (CANCELED, 0),
         };
         let payload = payload(item);
         out.push(kind);
@@ -50,7 +54,7 @@ pub(crate) fn encode(items: &[Fetched]) -> Vec<u8> {
 fn payload(item: &Fetched) -> std::borrow::Cow<'_, [u8]> {
     match item {
         Fetched::Response { body, .. } => body.as_slice().into(),
-        Fetched::TooLarge { .. } => (&[][..]).into(),
+        Fetched::TooLarge { .. } | Fetched::Canceled => (&[][..]).into(),
         Fetched::RateLimited { retry_after_ms } => match retry_after_ms {
             Some(ms) => u32::try_from(*ms).unwrap_or(u32::MAX).to_be_bytes().to_vec().into(),
             None => (&[][..]).into(),
@@ -102,6 +106,7 @@ mod tests {
             Fetched::RateLimited { retry_after_ms: None },
             Fetched::Unreachable("down".into()),
             Fetched::Invalid("bad url".into()),
+            Fetched::Canceled,
         ]);
         assert_eq!(
             decode(&frame),
@@ -113,6 +118,7 @@ mod tests {
                 (RATE_LIMITED, 429, vec![]),
                 (UNREACHABLE, 0, b"down".to_vec()),
                 (INVALID, 0, b"bad url".to_vec()),
+                (CANCELED, 0, vec![]),
             ]
         );
     }

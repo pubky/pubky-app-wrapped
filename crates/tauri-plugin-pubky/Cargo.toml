@@ -26,6 +26,22 @@ getrandom = "0.3"
 arti-client = { version = "0.49", default-features = false, features = ["tokio", "rustls", "onion-service-client", "static-sqlite"] }
 tor-rtcompat = { version = "0.49", default-features = false, features = ["tokio", "rustls"] }
 tor-socksproto = "0.49"
+percent-encoding = "2"
+keyring-core = "1"
+
+# The OS credential store for the grant credential, one per platform.
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
+
+# Keystore-encrypted shared preferences; Tauri initializes the ndk-context it reads.
+[target.'cfg(target_os = "android")'.dependencies]
+android-native-keyring-store = "2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

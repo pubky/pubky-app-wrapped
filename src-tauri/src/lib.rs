@@ -10,6 +10,12 @@ use tauri_plugin_pubky::AppScope;
 /// The window deep links and a second launch go to.
 const MAIN_WINDOW: &str = "social";
 
+/// The app identity signers show when asked for a grant; a build may name another, such as a staging one.
+const AUTH_CLIENT_ID: &str = match option_env!("PUBKY_AUTH_CLIENT_ID") {
+    Some(id) => id,
+    None => "pubky.app",
+};
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default();
@@ -35,6 +41,7 @@ pub fn run() {
                     write_prefixes: app.write_prefixes,
                 })
                 .collect(),
+            AUTH_CLIENT_ID,
         ));
 
     for app in APPS {

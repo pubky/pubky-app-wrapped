@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The session as the page sees it. Never carries a secret.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
     pub pubky: String,
@@ -9,7 +9,11 @@ pub struct SessionView {
     pub capabilities: String,
     pub client_id: String,
     pub grant_id: Option<String>,
+    /// When the grant expires, Unix seconds.
     pub expires_at: Option<u64>,
+    /// False when no OS credential store took the credential: the session ends with the process.
+    #[serde(default)]
+    pub persisted: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -34,6 +38,10 @@ pub struct XCallback {
 #[serde(rename_all = "camelCase")]
 pub struct AuthRequest {
     pub purpose: AuthPurpose,
+    /// The homeserver public key a signup creates the account on.
+    pub homeserver: Option<String>,
+    /// The HTTP relay inbox base; the Rust SDK's default when absent.
+    pub relay: Option<String>,
     pub invite_code: Option<String>,
     pub expected_signer: Option<String>,
     pub x_callback: Option<XCallback>,
@@ -133,12 +141,15 @@ pub struct EventPageRequest {
     pub limit: u16,
     #[serde(default)]
     pub reverse: bool,
+    pub request_id: Option<String>,
 }
 
+/// A live `/events-stream` of one user's public paths.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventSubscription {
     pub user: String,
+    pub cursor: Option<String>,
     pub paths: Vec<String>,
 }
 
@@ -159,6 +170,25 @@ pub enum TorMode {
     Off,
 }
 
+/// Where sign-in and owned-storage traffic goes. It runs on the Rust SDK, which takes no proxy yet, so it is direct
+/// whatever the mode, and refused in "everything" rather than leaking outside Tor.
+#[derive(Debug, Clone, Copy, Serialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SessionTraffic {
+    #[default]
+    Direct,
+    Refused,
+}
+
+impl SessionTraffic {
+    pub fn for_mode(mode: TorMode) -> Self {
+        match mode {
+            TorMode::Everything => SessionTraffic::Refused,
+            TorMode::OnionOnly | TorMode::Off => SessionTraffic::Direct,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TorStatus {
@@ -166,4 +196,5 @@ pub struct TorStatus {
     pub bootstrap: u8,
     pub ready: bool,
     pub error: Option<String>,
+    pub session_traffic: SessionTraffic,
 }

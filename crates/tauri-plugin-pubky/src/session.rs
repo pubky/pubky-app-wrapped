@@ -1,0 +1,633 @@
+//! The one grant session of the process, on the Rust SDK: sign-in through a signer (Ring or another), restore after a
+//! restart from the OS credential store, and owned storage scoped per window.
+//!
+//! The Rust SDK builds its own HTTP clients with no proxy, so everything here is direct. In "everything" mode it is
+//! refused instead, until the SDK can route through Tor.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use percent_encoding::percent_decode_str;
+use pubky::{
+    AuthFlowKind, Capabilities, ClientId, GrantSessionInfo, Pubky, PubkyGrantAuthFlow, PubkySession, PublicKey,
+    StorageLock, deep_links::XCallbackParams, errors::RequestError,
+};
+use tauri::ipc::Channel;
+use tokio::sync::watch;
+
+use crate::{
+    AppScope, AuthEvent, AuthPurpose, AuthRequest, AuthStarted, Error, ListRequest, LockHandle, LockResult, Result,
+    SessionView, StatusResult, TorMode,
+    keychain::{Keychain, Stored},
+    net::{Authority, parse_address, random_id},
+    tor::Tor,
+};
+
+struct Slot {
+    view: SessionView,
+    token: String,
+    /// Built from `token` on first use, which needs the homeserver.
+    live: Option<PubkySession>,
+}
+
+struct Flow {
+    task: tokio::task::AbortHandle,
+    channel: Channel<AuthEvent>,
+}
+
+pub(crate) struct Sessions {
+    pubky: Pubky,
+    client_id: ClientId,
+    capabilities: Capabilities,
+    tor: Arc<Tor>,
+    keychain: Arc<Keychain>,
+    slot: Mutex<Option<Slot>>,
+    /// One restore at a time, so concurrent writes after a launch mint one bearer.
+    restoring: tokio::sync::Mutex<()>,
+    loaded: watch::Sender<bool>,
+    flows: Mutex<HashMap<String, Flow>>,
+    locks: Mutex<HashMap<String, StorageLock>>,
+}
+
+/// Every hosted app's write prefixes, read and write: one grant serves every window.
+pub(crate) fn capabilities_for(apps: &[AppScope]) -> Result<Capabilities> {
+    let list: Vec<String> = apps
+        .iter()
+        .flat_map(|app| app.write_prefixes.iter())
+        .map(|prefix| format!("{prefix}:rw"))
+        .collect();
+    Capabilities::try_from(list.join(",").as_str()).map_err(|e| Error::Internal(e.to_string()))
+}
+
+/// The plain storage path of a URL in a user's own storage, if the window may write it.
+pub(crate) fn owned_path(url: &str, app: &AppScope) -> Result<(String, String)> {
+    let address = parse_address(url)?;
+    let Authority::User(user) = address.authority else {
+        return Err(Error::InvalidInput(format!(
+            "owned storage takes pubky://<user>/<path>: {url}"
+        )));
+    };
+    if address.path.contains('?') {
+        return Err(Error::InvalidInput(format!("no query on a storage path: {url}")));
+    }
+    let path = percent_decode_str(&address.path)
+        .decode_utf8()
+        .map_err(|e| Error::InvalidInput(e.to_string()))?
+        .into_owned();
+    app.check_write(&path)?;
+    Ok((user, path))
+}
+
+fn view_of(info: &GrantSessionInfo) -> SessionView {
+    SessionView {
+        pubky: info.pubky.z32(),
+        homeserver: info.homeserver.z32(),
+        capabilities: Capabilities::from(info.capabilities.clone()).to_string(),
+        client_id: info.client_id.to_string(),
+        grant_id: Some(info.grant_id.to_string()),
+        expires_at: Some(info.grant_expires_at),
+        persisted: false,
+    }
+}
+
+/// The HTTP status of a write, or the error behind it. Statuses go to the page as answers, as for reads.
+fn status_of(result: pubky::Result<reqwest::Response>) -> Result<StatusResult> {
+    match result {
+        Ok(response) => Ok(StatusResult {
+            status: response.status().as_u16(),
+        }),
+        Err(pubky::Error::Request(RequestError::Server { status, .. })) if status.as_u16() != 429 => Ok(StatusResult {
+            status: status.as_u16(),
+        }),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn http_status(error: &pubky::Error) -> Option<u16> {
+    match error {
+        pubky::Error::Request(RequestError::Server { status, .. }) => Some(status.as_u16()),
+        _ => None,
+    }
+}
+
+/// A restore the homeserver refused: the grant expired or was revoked, so the stored secret is useless.
+fn refused(error: &pubky::Error) -> bool {
+    matches!(error, pubky::Error::Authentication(_)) || matches!(http_status(error), Some(401 | 403))
+}
+
+impl Sessions {
+    pub(crate) fn new(
+        pubky: Pubky,
+        client_id: &str,
+        capabilities: Capabilities,
+        tor: Arc<Tor>,
+        keychain: Keychain,
+    ) -> Result<Self> {
+        Ok(Self {
+            pubky,
+            client_id: ClientId::new(client_id).map_err(|e| Error::Internal(e.to_string()))?,
+            capabilities,
+            tor,
+            keychain: Arc::new(keychain),
+            slot: Mutex::new(None),
+            restoring: tokio::sync::Mutex::new(()),
+            loaded: watch::channel(false).0,
+            flows: Mutex::new(HashMap::new()),
+            locks: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<Slot>> {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn locks(&self) -> std::sync::MutexGuard<'_, HashMap<String, StorageLock>> {
+        self.locks.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn flows(&self) -> std::sync::MutexGuard<'_, HashMap<String, Flow>> {
+        self.flows.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn direct_allowed(&self) -> Result<()> {
+        if self.tor.mode() == TorMode::Everything {
+            Err(Error::TorUnsupported)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Reads the stored credential at launch, then builds the live session in the background.
+    pub(crate) async fn load(self: Arc<Self>) {
+        let keychain = self.keychain.clone();
+        let stored = tokio::task::spawn_blocking(move || keychain.load())
+            .await
+            .ok()
+            .flatten();
+        let found = stored.is_some();
+        if let Some(Stored { token, view }) = stored {
+            *self.slot() = Some(Slot {
+                view,
+                token,
+                live: None,
+            });
+        }
+        self.loaded.send_replace(true);
+        if found {
+            let _ = self.live().await;
+        }
+    }
+
+    /// The session as stored, without waiting for the network.
+    pub(crate) async fn view(&self) -> Option<SessionView> {
+        let mut loaded = self.loaded.subscribe();
+        let _ = loaded.wait_for(|loaded| *loaded).await;
+        self.slot().as_ref().map(|slot| slot.view.clone())
+    }
+
+    fn current(&self) -> Option<PubkySession> {
+        self.slot().as_ref().and_then(|slot| slot.live.clone())
+    }
+
+    /// The live session, restored from the stored secret when needed. A refused restore ends the session.
+    async fn live(&self) -> Result<PubkySession> {
+        self.direct_allowed()?;
+        if let Some(session) = self.current() {
+            return Ok(session);
+        }
+        let _restoring = self.restoring.lock().await;
+        if let Some(session) = self.current() {
+            return Ok(session);
+        }
+        let token = self
+            .slot()
+            .as_ref()
+            .map(|slot| slot.token.clone())
+            .ok_or(Error::NoSession)?;
+        match self.pubky.restore_session(&token).await {
+            Ok(session) => {
+                if let Some(slot) = self.slot().as_mut().filter(|slot| slot.token == token) {
+                    slot.live = Some(session.clone());
+                }
+                Ok(session)
+            }
+            Err(error) if refused(&error) => {
+                self.forget().await;
+                Err(Error::SessionExpired(error.to_string()))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn forget(&self) {
+        self.slot().take();
+        self.locks().clear();
+        self.delete_stored().await;
+    }
+
+    /// The stores block (the Linux one waits on D-Bus), so they run off the async threads.
+    async fn delete_stored(&self) {
+        let keychain = self.keychain.clone();
+        let _ = tokio::task::spawn_blocking(move || keychain.delete()).await;
+    }
+
+    async fn save_stored(&self, stored: Stored) -> bool {
+        let keychain = self.keychain.clone();
+        tokio::task::spawn_blocking(move || keychain.save(&stored))
+            .await
+            .is_ok_and(|saved| saved.is_ok())
+    }
+
+    /// Ends a session the homeserver stopped honoring mid-use.
+    async fn check<T>(&self, result: Result<T>) -> Result<T> {
+        if let Err(Error::SessionExpired(_)) = &result {
+            self.forget().await;
+        }
+        result
+    }
+
+    /// Starts a grant flow for the signer; `channel` gets its outcome.
+    pub(crate) fn start(self: &Arc<Self>, request: AuthRequest, channel: Channel<AuthEvent>) -> Result<AuthStarted> {
+        self.direct_allowed()?;
+        let key = |z32: &str| PublicKey::try_from(z32).map_err(|e| Error::InvalidInput(e.to_string()));
+        let kind = match request.purpose {
+            AuthPurpose::Signin | AuthPurpose::Upgrade => AuthFlowKind::signin(),
+            AuthPurpose::Signup => {
+                let homeserver = request
+                    .homeserver
+                    .as_deref()
+                    .ok_or_else(|| Error::InvalidInput("a signup names its homeserver".into()))?;
+                AuthFlowKind::signup(key(homeserver)?, request.invite_code.clone())
+            }
+        };
+        let mut builder = PubkyGrantAuthFlow::builder(&self.capabilities, kind, self.client_id.clone())
+            .client(self.pubky.client().clone());
+        if let Some(relay) = &request.relay {
+            let relay = url::Url::parse(relay).map_err(|e| Error::InvalidInput(e.to_string()))?;
+            if relay.scheme() != "https" {
+                return Err(Error::InvalidInput("the relay must be https".into()));
+            }
+            builder = builder.relay(relay);
+        }
+        if let Some(signer) = &request.expected_signer
+            && request.purpose != AuthPurpose::Signup
+        {
+            builder = builder.expected_signer(key(signer)?);
+        }
+        if let Some(callback) = &request.x_callback {
+            builder = builder.x_callback(XCallbackParams {
+                x_source: Some(callback.source.clone()),
+                x_success: Some(callback.success.clone()),
+                x_error: Some(callback.error.clone()),
+                x_cancel: Some(callback.cancel.clone()),
+            });
+        }
+        let flow = builder.start()?;
+        let authorization_url = flow.authorization_url().to_string();
+        let flow_id = random_id()?;
+
+        let this = self.clone();
+        let task = tokio::spawn({
+            let (flow_id, channel) = (flow_id.clone(), channel.clone());
+            async move {
+                let outcome = match flow.await_approval().await {
+                    Ok(session) => this.adopt(session).await,
+                    Err(error) => Err(error.into()),
+                };
+                this.flows().remove(&flow_id);
+                let event = match outcome {
+                    Ok(session) => AuthEvent::Approved { session },
+                    Err(error) => AuthEvent::Failed {
+                        code: error.kind().into(),
+                        message: error.to_string(),
+                    },
+                };
+                let _ = channel.send(event);
+            }
+        });
+        self.flows().insert(
+            flow_id.clone(),
+            Flow {
+                task: task.abort_handle(),
+                channel,
+            },
+        );
+        Ok(AuthStarted {
+            flow_id,
+            authorization_url,
+        })
+    }
+
+    pub(crate) fn cancel(&self, flow_id: &str) {
+        let flow = self.flows().remove(flow_id);
+        // A finished task already sent its outcome.
+        if let Some(flow) = flow.filter(|flow| !flow.task.is_finished()) {
+            flow.task.abort();
+            let _ = flow.channel.send(AuthEvent::Canceled);
+        }
+    }
+
+    /// Pending flows poll their relay directly, so a switch to "everything" ends them.
+    pub(crate) fn on_mode(&self, mode: TorMode) {
+        if mode != TorMode::Everything {
+            return;
+        }
+        let flows: Vec<Flow> = self.flows().drain().map(|(_, flow)| flow).collect();
+        for flow in flows {
+            flow.task.abort();
+            let error = Error::TorUnsupported;
+            let _ = flow.channel.send(AuthEvent::Failed {
+                code: error.kind().into(),
+                message: error.to_string(),
+            });
+        }
+    }
+
+    /// Makes an approved session the current one and stores it; the one it replaces is signed out.
+    async fn adopt(&self, session: PubkySession) -> Result<SessionView> {
+        let grant = session
+            .as_grant()
+            .ok_or_else(|| Error::Internal("the signer returned a non-grant session".into()))?;
+        let mut view = view_of(&grant.session_info().await);
+        let token = grant
+            .export_local_secret()
+            .await
+            .ok_or_else(|| Error::Internal("the grant credential is not exportable".into()))?;
+        let stored = Stored {
+            token: token.clone(),
+            view: view.clone(),
+        };
+        view.persisted = self.save_stored(stored).await;
+        let previous = self.slot().replace(Slot {
+            view: view.clone(),
+            token,
+            live: Some(session),
+        });
+        self.locks().clear();
+        if let Some(old) = previous.and_then(|slot| slot.live)
+            && self.direct_allowed().is_ok()
+        {
+            tokio::spawn(async move {
+                let _ = old.signout().await;
+            });
+        }
+        Ok(view)
+    }
+
+    /// Always ends the session on this device. The homeserver revokes the grant too, unless that would go outside
+    /// Tor in "everything" mode; then the grant lives until it expires.
+    pub(crate) async fn signout(&self) {
+        let slot = self.slot().take();
+        self.locks().clear();
+        self.delete_stored().await;
+        let Some(slot) = slot else { return };
+        if self.direct_allowed().is_err() {
+            return;
+        }
+        let session = match slot.live {
+            Some(session) => Some(session),
+            None => self.pubky.restore_session(&slot.token).await.ok(),
+        };
+        if let Some(session) = session {
+            let _ = session.signout().await;
+        }
+    }
+
+    /// The live session and the path `url` names in it, if `url` is in the signed-in user's storage.
+    async fn owned(&self, app: &AppScope, url: &str) -> Result<(PubkySession, String)> {
+        let (user, path) = owned_path(url, app)?;
+        let session = self.live().await?;
+        if session.public_key().z32() != user {
+            return Err(Error::InvalidInput(format!(
+                "{url} is not in the signed-in user's storage"
+            )));
+        }
+        Ok((session, path))
+    }
+
+    fn held(&self, app: &AppScope, handle: &LockHandle) -> Result<Option<StorageLock>> {
+        let lock = self.locks().get(&handle.id).cloned();
+        if let Some(lock) = &lock {
+            app.check_write(lock.path().as_str())?;
+        }
+        Ok(lock)
+    }
+
+    /// 412 when the lock is not one this process holds, as the homeserver answers for an expired one.
+    pub(crate) async fn put(
+        &self,
+        app: &AppScope,
+        url: &str,
+        lock: Option<&LockHandle>,
+        body: Vec<u8>,
+    ) -> Result<StatusResult> {
+        let result = async {
+            let (session, path) = self.owned(app, url).await?;
+            let storage = session.storage();
+            match lock {
+                None => status_of(storage.put(path.as_str(), body).await),
+                Some(handle) => match self.held(app, handle)? {
+                    Some(lock) if lock.path().as_str() == path => status_of(storage.put_locked(&lock, body).await),
+                    Some(_) => Err(Error::InvalidInput("the lock is for another path".into())),
+                    None => Ok(StatusResult { status: 412 }),
+                },
+            }
+        }
+        .await;
+        self.check(result).await
+    }
+
+    pub(crate) async fn delete(&self, app: &AppScope, url: &str, lock: Option<&LockHandle>) -> Result<StatusResult> {
+        let result = async {
+            let (session, path) = self.owned(app, url).await?;
+            let storage = session.storage();
+            match lock {
+                None => status_of(storage.delete(path.as_str()).await),
+                Some(handle) => match self.held(app, handle)? {
+                    Some(lock) if lock.path().as_str() == path => status_of(storage.delete_locked(&lock).await),
+                    Some(_) => Err(Error::InvalidInput("the lock is for another path".into())),
+                    None => Ok(StatusResult { status: 412 }),
+                },
+            }
+        }
+        .await;
+        self.check(result).await
+    }
+
+    /// Entry URLs, `pubky://<user>/<path>`. A missing directory lists empty.
+    pub(crate) async fn list(&self, app: &AppScope, request: &ListRequest) -> Result<Vec<String>> {
+        let result = async {
+            let (session, path) = self.owned(app, &request.url).await?;
+            let storage = session.storage();
+            let mut list = storage
+                .list(path.as_str())?
+                .reverse(request.reverse)
+                .shallow(request.shallow);
+            if let Some(limit) = request.limit {
+                list = list.limit(limit);
+            }
+            if let Some(cursor) = &request.cursor {
+                list = list.cursor(cursor);
+            }
+            match list.send().await {
+                Ok(entries) => Ok(entries.iter().map(|entry| entry.to_pubky_url()).collect()),
+                Err(error) if http_status(&error) == Some(404) => Ok(Vec::new()),
+                Err(error) => Err(error.into()),
+            }
+        }
+        .await;
+        self.check(result).await
+    }
+
+    /// WebDAV LOCK: 423 is `locked`, 405 is `unsupported`.
+    pub(crate) async fn lock(&self, app: &AppScope, url: &str, seconds: u32) -> Result<LockResult> {
+        let result = async {
+            let (session, path) = self.owned(app, url).await?;
+            match session
+                .storage()
+                .lock(path.as_str(), Duration::from_secs(seconds.into()))
+                .await
+            {
+                Ok(lock) => {
+                    let id = random_id()?;
+                    self.locks().insert(id.clone(), lock);
+                    Ok(LockResult::Held(LockHandle {
+                        url: url.to_string(),
+                        id,
+                    }))
+                }
+                Err(error) => match http_status(&error) {
+                    Some(423) => Ok(LockResult::State("locked")),
+                    Some(405) => Ok(LockResult::State("unsupported")),
+                    _ => Err(error.into()),
+                },
+            }
+        }
+        .await;
+        self.check(result).await
+    }
+
+    /// False when the lock is gone (412, or unknown to this process): take a new one and read the file again.
+    pub(crate) async fn refresh_lock(&self, app: &AppScope, handle: &LockHandle, seconds: u32) -> Result<bool> {
+        let result = async {
+            let Some(mut lock) = self.held(app, handle)? else {
+                return Ok(false);
+            };
+            let session = self.live().await?;
+            match session
+                .storage()
+                .refresh_lock(&mut lock, Duration::from_secs(seconds.into()))
+                .await
+            {
+                Ok(()) => {
+                    self.locks().insert(handle.id.clone(), lock);
+                    Ok(true)
+                }
+                Err(error) if matches!(http_status(&error), Some(409 | 412)) => {
+                    self.locks().remove(&handle.id);
+                    Ok(false)
+                }
+                Err(error) => Err(error.into()),
+            }
+        }
+        .await;
+        self.check(result).await
+    }
+
+    /// A lock already gone counts as released.
+    pub(crate) async fn unlock(&self, app: &AppScope, handle: &LockHandle) -> Result<()> {
+        let result = async {
+            let Some(lock) = self.held(app, handle)? else {
+                return Ok(());
+            };
+            let session = self.live().await?;
+            self.locks().remove(&handle.id);
+            match session.storage().unlock(&lock).await {
+                Ok(()) => Ok(()),
+                Err(error) if matches!(http_status(&error), Some(409 | 412)) => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        }
+        .await;
+        self.check(result).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pubky::pkarr::Keypair;
+
+    const SOCIAL: AppScope = AppScope {
+        label: "social",
+        write_prefixes: &["/pub/pubky.app/", "/priv/social/"],
+    };
+
+    #[test]
+    fn the_grant_asks_for_every_hosted_prefix() {
+        let market = AppScope {
+            label: "market",
+            write_prefixes: &["/pub/market/"],
+        };
+        let capabilities = capabilities_for(&[SOCIAL, market]).unwrap().to_string();
+        for prefix in ["/pub/pubky.app/:rw", "/priv/social/:rw", "/pub/market/:rw"] {
+            assert!(capabilities.contains(prefix), "{capabilities}");
+        }
+    }
+
+    #[test]
+    fn owned_paths_are_plain_and_scoped() {
+        let user = Keypair::random().public_key().to_z32();
+        assert_eq!(
+            owned_path(&format!("pubky://{user}/pub/pubky.app/My%20File.txt"), &SOCIAL).unwrap(),
+            (user.clone(), "/pub/pubky.app/My File.txt".to_string())
+        );
+        assert!(matches!(
+            owned_path(&format!("pubky://{user}/pub/market/x"), &SOCIAL),
+            Err(Error::OutOfScope(..))
+        ));
+        // Decoding must not smuggle a climb past the scope check.
+        assert!(owned_path(&format!("pubky://{user}/pub/pubky.app/%2E%2E/market/x"), &SOCIAL).is_err());
+        assert!(owned_path(&format!("pubky://{user}/pub/pubky.app/x?y=1"), &SOCIAL).is_err());
+        assert!(owned_path(&format!("https://{user}/storage/{user}/pub/pubky.app/x"), &SOCIAL).is_err());
+    }
+
+    #[test]
+    fn write_statuses_are_answers_and_429_is_an_error() {
+        let server = |status: u16| {
+            Err(pubky::Error::Request(RequestError::Server {
+                status: reqwest::StatusCode::from_u16(status).unwrap(),
+                message: String::new(),
+                retry_after: Some(Duration::from_secs(2)),
+            }))
+        };
+        assert_eq!(status_of(server(412)).unwrap().status, 412);
+        assert_eq!(status_of(server(423)).unwrap().status, 423);
+        assert!(matches!(
+            status_of(server(429)),
+            Err(Error::RateLimited {
+                retry_after_ms: Some(2000)
+            })
+        ));
+    }
+
+    #[test]
+    fn a_refused_restore_ends_the_session_and_a_network_failure_does_not() {
+        let server = |status: u16| {
+            pubky::Error::Request(RequestError::Server {
+                status: reqwest::StatusCode::from_u16(status).unwrap(),
+                message: String::new(),
+                retry_after: None,
+            })
+        };
+        assert!(refused(&server(401)));
+        assert!(refused(&server(403)));
+        assert!(!refused(&server(503)));
+        assert!(!refused(&pubky::Error::Request(RequestError::Validation {
+            message: String::new()
+        })));
+    }
+}

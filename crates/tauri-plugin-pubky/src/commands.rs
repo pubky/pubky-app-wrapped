@@ -35,28 +35,32 @@ fn header_args<T: serde::de::DeserializeOwned>(request: &Request<'_>) -> Result<
 
 // Session and auth
 
+/// The stored session, at once: a restart shows it before the homeserver answers.
 #[tauri::command]
 pub(crate) async fn session_get(state: State<'_, PubkyState>) -> Result<Option<SessionView>> {
-    Err(Error::NotImplemented("session_get"))
+    Ok(state.sessions.view().await)
 }
 
+/// The authorization URL to show or open in a signer; `on_event` gets the outcome.
 #[tauri::command]
 pub(crate) async fn auth_start(
     state: State<'_, PubkyState>,
     request: AuthRequest,
     on_event: Channel<AuthEvent>,
 ) -> Result<AuthStarted> {
-    Err(Error::NotImplemented("auth_start"))
+    state.sessions.start(request, on_event)
 }
 
 #[tauri::command]
 pub(crate) async fn auth_cancel(state: State<'_, PubkyState>, flow_id: String) -> Result<()> {
-    Err(Error::NotImplemented("auth_cancel"))
+    state.sessions.cancel(&flow_id);
+    Ok(())
 }
 
 #[tauri::command]
 pub(crate) async fn session_signout(state: State<'_, PubkyState>) -> Result<()> {
-    Err(Error::NotImplemented("session_signout"))
+    state.sessions.signout().await;
+    Ok(())
 }
 
 // Storage and network
@@ -70,10 +74,12 @@ pub(crate) async fn storage_get(state: State<'_, PubkyState>, request: GetReques
         frame::Fetched::RateLimited { retry_after_ms } => Err(Error::RateLimited { retry_after_ms }),
         frame::Fetched::Unreachable(message) => Err(Error::Unreachable(message)),
         frame::Fetched::Invalid(message) => Err(Error::InvalidInput(message)),
+        frame::Fetched::Canceled => Err(Error::Canceled),
     }
 }
 
-/// One frame for all, in request order; see `frame::encode`. A failed item fails only itself.
+/// One frame for all, in request order; see `frame::encode`. A failed item fails only itself. `low` items wait
+/// behind every `auto` read to the same homeserver.
 #[tauri::command]
 pub(crate) async fn storage_get_many(state: State<'_, PubkyState>, requests: Vec<GetRequest>) -> Result<Response> {
     if requests.len() > net::MAX_BATCH {
@@ -85,6 +91,7 @@ pub(crate) async fn storage_get_many(state: State<'_, PubkyState>, requests: Vec
     Ok(Response::new(frame::encode(&state.net.get_many(requests).await)))
 }
 
+/// Header args: `{ url, lock? }`; the raw body is the file.
 #[tauri::command]
 pub(crate) async fn storage_put<R: Runtime>(
     webview: Webview<R>,
@@ -93,8 +100,8 @@ pub(crate) async fn storage_put<R: Runtime>(
 ) -> Result<StatusResult> {
     let app = state.app(webview.label())?;
     let args: UrlRequest = header_args(&request)?;
-    let body = raw_body(&request)?;
-    Err(Error::NotImplemented("storage_put"))
+    let body = raw_body(&request)?.to_vec();
+    state.sessions.put(app, &args.url, args.lock.as_ref(), body).await
 }
 
 #[tauri::command]
@@ -104,12 +111,18 @@ pub(crate) async fn storage_delete<R: Runtime>(
     request: UrlRequest,
 ) -> Result<StatusResult> {
     let app = state.app(webview.label())?;
-    Err(Error::NotImplemented("storage_delete"))
+    state.sessions.delete(app, &request.url, request.lock.as_ref()).await
 }
 
+/// The signed-in user's own storage, within the calling window's scope.
 #[tauri::command]
-pub(crate) async fn storage_list(state: State<'_, PubkyState>, request: ListRequest) -> Result<Vec<String>> {
-    Err(Error::NotImplemented("storage_list"))
+pub(crate) async fn storage_list<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, PubkyState>,
+    request: ListRequest,
+) -> Result<Vec<String>> {
+    let app = state.app(webview.label())?;
+    state.sessions.list(app, &request).await
 }
 
 #[tauri::command]
@@ -120,17 +133,28 @@ pub(crate) async fn storage_lock<R: Runtime>(
     seconds: u32,
 ) -> Result<LockResult> {
     let app = state.app(webview.label())?;
-    Err(Error::NotImplemented("storage_lock"))
+    state.sessions.lock(app, &url, seconds).await
 }
 
 #[tauri::command]
-pub(crate) async fn storage_lock_refresh(state: State<'_, PubkyState>, lock: LockHandle, seconds: u32) -> Result<bool> {
-    Err(Error::NotImplemented("storage_lock_refresh"))
+pub(crate) async fn storage_lock_refresh<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, PubkyState>,
+    lock: LockHandle,
+    seconds: u32,
+) -> Result<bool> {
+    let app = state.app(webview.label())?;
+    state.sessions.refresh_lock(app, &lock, seconds).await
 }
 
 #[tauri::command]
-pub(crate) async fn storage_unlock(state: State<'_, PubkyState>, lock: LockHandle) -> Result<()> {
-    Err(Error::NotImplemented("storage_unlock"))
+pub(crate) async fn storage_unlock<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, PubkyState>,
+    lock: LockHandle,
+) -> Result<()> {
+    let app = state.app(webview.label())?;
+    state.sessions.unlock(app, &lock).await
 }
 
 /// The homeserver's event page body as it came; the app's decoder parses it.
@@ -139,18 +163,21 @@ pub(crate) async fn events_read(state: State<'_, PubkyState>, request: EventPage
     Ok(Response::new(state.net.read_events(&request).await?))
 }
 
+/// Raw body chunks of a live `/events-stream` as they arrive, routed like reads; an empty chunk means it ended, also
+/// when a Tor mode switch closed it, and the page reopens it from its last cursor.
 #[tauri::command]
 pub(crate) async fn events_subscribe(
     state: State<'_, PubkyState>,
     request: EventSubscription,
-    on_chunk: Channel<Vec<u8>>,
+    on_chunk: Channel,
 ) -> Result<String> {
-    Err(Error::NotImplemented("events_subscribe"))
+    state.net.subscribe(&request, on_chunk).await
 }
 
 #[tauri::command]
 pub(crate) async fn events_unsubscribe(state: State<'_, PubkyState>, subscription_id: String) -> Result<()> {
-    Err(Error::NotImplemented("events_unsubscribe"))
+    state.net.unsubscribe(&subscription_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -169,9 +196,11 @@ pub(crate) async fn service_fetch<R: Runtime>(
     Err(Error::NotImplemented("service_fetch"))
 }
 
+/// Stops every read sent with this `requestId`: `canceled` for a single read, the `canceled` kind in a batch.
 #[tauri::command]
 pub(crate) async fn request_cancel(state: State<'_, PubkyState>, request_id: String) -> Result<()> {
-    Err(Error::NotImplemented("request_cancel"))
+    state.net.cancels.cancel(&request_id);
+    Ok(())
 }
 
 // Tor
@@ -181,9 +210,13 @@ pub(crate) async fn tor_status(state: State<'_, PubkyState>) -> Result<TorStatus
     Ok(state.tor.status())
 }
 
+/// Sign-in and owned storage are direct whatever the mode (`sessionTraffic` in the status), and refused in
+/// "everything" until the Rust SDK can use Tor; pending sign-ins end on the switch.
 #[tauri::command]
 pub(crate) async fn tor_set_mode(state: State<'_, PubkyState>, mode: TorMode) -> Result<()> {
-    state.net.set_mode(mode)
+    state.net.set_mode(mode)?;
+    state.sessions.on_mode(mode);
+    Ok(())
 }
 
 /// Sends the status now and on every change: bootstrap progress, readiness, errors and mode.

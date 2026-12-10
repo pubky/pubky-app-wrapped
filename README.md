@@ -34,10 +34,19 @@ requires; CI sets the staging ones (`.github/workflows/ci.yml`). Linux needs `li
 
 ## Status
 
-The read path works: Arti bootstraps at launch from the app data dir behind a loopback SOCKS listener (`tor_status`,
-`tor_watch`, `tor_set_mode`), and `pkarr_resolve`, `events_read`, `storage_get` and `storage_get_many` read public
-data, `.onion` endpoints through Arti, the rest direct or, in "everything" mode, through Arti too. Sessions, writes,
-event subscriptions, media and files still return `not-implemented`. The scheme handler serves the export with a
-placeholder CSP. Design notes live outside this repo for now.
+Arti bootstraps at launch from the app data dir behind a loopback SOCKS listener (`tor_status`, `tor_watch`,
+`tor_set_mode`). Public reads (`pkarr_resolve`, `events_read`, `events_subscribe`, `storage_get`,
+`storage_get_many`, with `request_cancel` and `low` priority queued behind other reads) run on the plugin's own
+reqwest clients: `.onion` endpoints through Arti, the rest direct or, in "everything" mode, through Arti too.
 
-Reads against real homeservers are ignored tests; see `crates/tauri-plugin-pubky/src/live.rs` for the variables.
+Sign-in (`auth_start`, `auth_cancel`, `session_get`, `session_signout`) and owned storage (`storage_put`,
+`storage_delete`, `storage_list` and the lock commands, each checked against the calling window's write scope) run on
+the Rust SDK's grant flow. The SDK takes no proxy yet, so this traffic is direct in "onion-only" and "off" and refused
+with `tor-unsupported` in "everything" (`sessionTraffic` in `tor_status`). `docs/sdk-proxy-pr.md` lists the SDK
+change that lifts this. The grant credential is kept in the OS credential store (Keychain, Credential Manager,
+Secret Service, Android Keystore-encrypted preferences) and restored at launch; without a store the session lasts
+until the app quits (`persisted: false`). `service_fetch`, media and files still return `not-implemented`. The scheme
+handler serves the export with a placeholder CSP. Design notes live outside this repo for now.
+
+Tests against real homeservers and the Tor network are ignored tests (`crates/tauri-plugin-pubky/src/live.rs` lists
+their variables); the `live` CI job runs them and never blocks.
