@@ -1,4 +1,4 @@
-//! Pubky SDK, Tor and session state shared by every app window of the native shell.
+//! Pubky SDK, Tor and session state shared by every app window of the shell.
 
 use tauri::{
     Manager, Runtime,

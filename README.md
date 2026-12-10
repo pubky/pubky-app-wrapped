@@ -1,6 +1,6 @@
 # pubky-app-wrapped
 
-The native Pubky app for desktop (Linux, macOS, Windows) and Android, on Tauri v2. It hosts Pubky apps (pubky-app
+Pubky apps for desktop (Linux, macOS, Windows) and mobile (Android), on Tauri v2. It hosts Pubky apps (pubky-app
 now, the marketplace later), each in its own window and origin, over one Rust plugin that owns the network, Tor and
 the session. The webview never talks to the outside: every request goes through the plugin, and the session
 credential lives in the OS keychain, never in JavaScript.
@@ -10,12 +10,12 @@ credential lives in the OS keychain, never in JavaScript.
 | path | what |
 |---|---|
 | `src-tauri/` | the shell: app registry (`src/apps.rs`), one custom scheme and window per app, deep links, capabilities |
-| `crates/tauri-plugin-pubky/` | the plugin: native `pubky` SDK, Arti behind a loopback SOCKS listener, session, per-app write scopes |
-| `crates/tauri-plugin-pubky/guest-js/` | `@pubky/native`, the typed bindings apps call |
+| `crates/tauri-plugin-pubky/` | the plugin: the Rust `pubky` SDK, Arti behind a loopback SOCKS listener, session, per-app write scopes |
+| `crates/tauri-plugin-pubky/guest-js/` | `@pubky/tauri-plugin-pubky-api`, the typed bindings apps call |
 | `apps/pubky-app/` | submodule, `https://github.com/pubky/pubky-app` on `feat/indexer` |
 | `src-tauri/shell-dist/` | the empty page Tauri requires as `frontendDist`; apps are served from their own schemes |
 
-Each app is built as a static export with `NEXT_PUBLIC_PLATFORM=native` into `apps/<app>/out`, which the shell embeds
+Each app is built as a static export with `NEXT_PUBLIC_PLATFORM=tauri` into `apps/<app>/out`, which the shell embeds
 at compile time. So `apps/pubky-app/out` must exist before the shell compiles.
 
 ## Build

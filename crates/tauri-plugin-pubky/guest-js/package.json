@@ -1,7 +1,7 @@
 {
-  "name": "@pubky/native",
+  "name": "@pubky/tauri-plugin-pubky-api",
   "version": "0.1.0",
-  "description": "Typed bindings to the native Pubky shell's plugin",
+  "description": "Typed bindings to the Pubky Tauri plugin",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

@@ -1,7 +1,7 @@
 [package]
 name = "pubky-app-wrapped"
 version = "0.1.0"
-description = "Native shell that hosts Pubky apps"
+description = "Tauri shell that hosts Pubky apps on desktop and mobile"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
