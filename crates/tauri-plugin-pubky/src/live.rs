@@ -1,12 +1,14 @@
 //! Reads against real homeservers. Ignored by default; each test names the variables it needs.
 //!
 //! - `PUBKY_LIVE_USER`: a user on a public homeserver. With `PUBKY_LIVE_PATH`, a file that user has, the read must
-//!   return it; without, `/pub/pubky.app/profile.json` is read and any status passes.
+//!   return it; without, `/pub/social/v1/profile.json` is read and any status passes.
 //! - `PUBKY_LIVE_ONION_USER`: a user whose homeserver publishes only an onion endpoint (`endpoint_mode = "tor_only"`),
 //!   so nothing but Arti can answer; needs the real Tor network.
 //! - `PUBKY_LIVE_ONION_URL`: an onion site to fetch after a cold Arti bootstrap (default: the Tor Project's).
 //! - `PUBKY_LIVE_RELAYS` (comma separated) and `PUBKY_LIVE_BOOTSTRAP` (`host:port`, comma separated) point pkarr at
 //!   a testnet, such as the onion testbed's `http://localhost:15411` and `localhost:6881`.
+//!
+//! In a Docker container Arti refuses its state dir unless `ARTI_FS_DISABLE_PERMISSION_CHECKS=1`.
 //!
 //! `cargo test -p tauri-plugin-pubky live -- --ignored --nocapture`
 
@@ -85,7 +87,7 @@ async fn read_path(net: &Transport, user: &str) {
     println!("event page: {} bytes", page.len());
 
     let named = env("PUBKY_LIVE_PATH");
-    let path = named.clone().unwrap_or_else(|| "/pub/pubky.app/profile.json".into());
+    let path = named.clone().unwrap_or_else(|| "/pub/social/v1/profile.json".into());
     let owner_addressed = format!("pubky://{user}{path}");
     let homeserver_addressed = format!("https://{}/storage/{user}{path}", resolved.homeserver);
     let answers = net
@@ -117,14 +119,14 @@ async fn bootstrapped(tor: &Tor) -> Duration {
     tokio::time::timeout(Duration::from_secs(300), async {
         while !tor.status().ready {
             let status = tor.status();
-            if last != Some(status.bootstrap) {
+            if last != Some((status.bootstrap, status.error.clone())) {
                 println!(
                     "arti {:>3}% at {:.1} s {}",
                     status.bootstrap,
                     started.elapsed().as_secs_f64(),
-                    status.error.unwrap_or_default()
+                    status.error.clone().unwrap_or_default()
                 );
-                last = Some(status.bootstrap);
+                last = Some((status.bootstrap, status.error));
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
@@ -186,7 +188,7 @@ async fn live_onion_homeserver() {
     tokio::spawn(tor.clone().run(dir));
     bootstrapped(&tor).await;
 
-    let path = env("PUBKY_LIVE_PATH").unwrap_or_else(|| "/pub/pubky.app/profile.json".into());
+    let path = env("PUBKY_LIVE_PATH").unwrap_or_else(|| "/pub/social/v1/profile.json".into());
     net.set_mode(TorMode::Off).unwrap();
     let off = net.get(&get(format!("pubky://{user}{path}"))).await;
     assert!(matches!(off, Fetched::Unreachable(_)), "with Tor off: {off:?}");
