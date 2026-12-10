@@ -1,0 +1,14 @@
+{
+  "name": "pubky-native",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "app:social": "cd apps/pubky-app && npm ci && NEXT_PUBLIC_STATIC_EXPORT=true NEXT_PUBLIC_PLATFORM=native PUBKY_RUNTIME_INDEXER_SOURCES=local npm run build",
+    "dev": "tauri dev",
+    "build": "npm run app:social && tauri build",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  }
+}

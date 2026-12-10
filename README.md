@@ -1,0 +1,36 @@
+# pubky-native
+
+The native Pubky app for desktop (Linux, macOS, Windows) and Android, on Tauri v2. It hosts Pubky apps (pubky-app
+now, the marketplace later), each in its own window and origin, over one Rust plugin that owns the network, Tor and
+the session. The webview never talks to the outside: every request goes through the plugin, and the session
+credential lives in the OS keychain, never in JavaScript.
+
+## Layout
+
+| path | what |
+|---|---|
+| `src-tauri/` | the shell: app registry (`src/apps.rs`), one custom scheme and window per app, deep links, capabilities |
+| `crates/tauri-plugin-pubky/` | the plugin: native `pubky` SDK, Arti behind a loopback SOCKS listener, session, per-app write scopes |
+| `crates/tauri-plugin-pubky/guest-js/` | `@pubky/native`, the typed bindings apps call |
+| `apps/pubky-app/` | submodule, `https://github.com/pubky/pubky-app` on `feat/indexer` |
+| `src-tauri/shell-dist/` | the empty page Tauri requires as `frontendDist`; apps are served from their own schemes |
+
+Each app is built as a static export with `NEXT_PUBLIC_PLATFORM=native` into `apps/<app>/out`, which the shell embeds
+at compile time. So `apps/pubky-app/out` must exist before the shell compiles.
+
+## Build
+
+```sh
+git submodule update --init
+npm ci
+npm run app:social            # static export of pubky-app into apps/pubky-app/out
+npm run tauri dev             # or: npm run build
+```
+
+Linux needs `libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`, `librsvg2-dev`, `libayatana-appindicator3-dev`. Run
+`npm run tauri icon src-tauri/icons/icon.png` once to generate the full icon set from the placeholder.
+
+## Status
+
+Scaffold. Every plugin command except `tor_status` returns `not-implemented`. The scheme handler serves the export
+with a placeholder CSP. Design notes live outside this repo for now.

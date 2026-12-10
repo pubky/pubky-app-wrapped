@@ -1,0 +1,27 @@
+[default]
+description = "What an app window needs: session, storage, events, pkarr, Tor state, media answers and file save."
+permissions = [
+  "allow-session-get",
+  "allow-auth-start",
+  "allow-auth-cancel",
+  "allow-session-signout",
+  "allow-storage-get",
+  "allow-storage-get-many",
+  "allow-storage-put",
+  "allow-storage-delete",
+  "allow-storage-list",
+  "allow-storage-lock",
+  "allow-storage-lock-refresh",
+  "allow-storage-unlock",
+  "allow-events-read",
+  "allow-events-subscribe",
+  "allow-events-unsubscribe",
+  "allow-pkarr-resolve",
+  "allow-service-fetch",
+  "allow-request-cancel",
+  "allow-tor-status",
+  "allow-tor-watch",
+  "allow-media-respond",
+  "allow-file-save",
+]
+

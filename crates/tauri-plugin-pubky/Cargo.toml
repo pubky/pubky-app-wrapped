@@ -1,0 +1,24 @@
+[package]
+name = "tauri-plugin-pubky"
+version = "0.1.0"
+description = "Pubky SDK, Tor and session state for the native Pubky shell"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+links = "tauri-plugin-pubky"
+exclude = ["/guest-js", "/android"]
+
+[dependencies]
+tauri.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+pubky = "0.20"
+arti-client = { version = "0.49", default-features = false, features = ["tokio", "rustls", "onion-service-client", "static-sqlite"] }
+tor-rtcompat = { version = "0.49", default-features = false, features = ["tokio", "rustls"] }
+tor-socksproto = "0.49"
+
+[build-dependencies]
+tauri-plugin = { workspace = true, features = ["build"] }

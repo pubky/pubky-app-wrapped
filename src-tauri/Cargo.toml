@@ -1,0 +1,26 @@
+[package]
+name = "pubky-native"
+version = "0.1.0"
+description = "Native shell that hosts Pubky apps"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "pubky_native_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+tauri.workspace = true
+tauri-plugin-pubky.workspace = true
+tauri-plugin-opener = "2.7"
+tauri-plugin-notification = "2.8"
+tauri-plugin-deep-link = "2.6"
+include_dir = "0.7"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = { version = "2.5", features = ["deep-link"] }

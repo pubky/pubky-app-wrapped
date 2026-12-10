@@ -1,0 +1,19 @@
+{
+  "name": "@pubky/native",
+  "version": "0.1.0",
+  "description": "Typed bindings to the native Pubky shell's plugin",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p ."
+  },
+  "peerDependencies": {
+    "@tauri-apps/api": "^2.13.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "typescript": "^5.9.0"
+  }
+}

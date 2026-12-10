@@ -1,0 +1,66 @@
+mod apps;
+
+use apps::APPS;
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_pubky::AppScope;
+
+/// The window deep links and a second launch go to.
+const MAIN_WINDOW: &str = "social";
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let mut builder = tauri::Builder::default();
+
+    // Must be the first plugin, so a second launch hands over its deep link before anything else starts.
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+                let _ = window.set_focus();
+            }
+        }));
+    }
+
+    builder = builder
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_pubky::init(
+            APPS.iter()
+                .map(|app| AppScope {
+                    label: app.label,
+                    write_prefixes: app.write_prefixes,
+                })
+                .collect(),
+        ));
+
+    for app in APPS {
+        builder = builder.register_asynchronous_uri_scheme_protocol(app.scheme, move |_ctx, request, responder| {
+            responder.respond(app.serve(request.uri().path()));
+        });
+    }
+
+    builder
+        .setup(|handle| {
+            for app in APPS {
+                let window =
+                    WebviewWindowBuilder::new(handle, app.label, WebviewUrl::CustomProtocol(app.url().parse()?));
+                #[cfg(desktop)]
+                let window = window.title(app.title).inner_size(1200.0, 800.0);
+                window.build()?;
+                // Tauri mobile shows one webview; the shell switches apps by loading another origin in it.
+                #[cfg(mobile)]
+                break;
+            }
+
+            let deep_links = handle.handle().clone();
+            handle.deep_link().on_open_url(move |event| {
+                let urls: Vec<String> = event.urls().iter().map(ToString::to_string).collect();
+                let _ = deep_links.emit_to(MAIN_WINDOW, "pubky://deep-link", urls);
+            });
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("the shell failed to start");
+}

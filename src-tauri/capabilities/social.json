@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "social",
+  "description": "The pubky-app window: the plugin, notifications, opening links and deep links. No fs, shell or http.",
+  "windows": ["social"],
+  "permissions": [
+    "pubky:default",
+    "pubky:allow-tor-set-mode",
+    "opener:allow-open-url",
+    "notification:default",
+    "deep-link:default"
+  ]
+}

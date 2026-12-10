@@ -1,0 +1,4 @@
+[submodule "apps/pubky-app"]
+	path = apps/pubky-app
+	url = https://github.com/pubky/pubky-app
+	branch = feat/indexer

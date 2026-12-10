@@ -1,0 +1,95 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plugin:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev
+      - run: cargo fmt --all --check
+      # -D warnings once the stubs are gone: they leave fields and helpers unused on purpose.
+      - run: cargo clippy -p tauri-plugin-pubky --all-targets
+      - run: cargo test -p tauri-plugin-pubky
+      - name: bindings
+        working-directory: crates/tauri-plugin-pubky/guest-js
+        run: npm install && npm run build
+
+  build:
+    needs: plugin
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev
+      - run: npm ci
+      - run: npm run app:social
+        shell: bash
+      - run: npm run tauri icon src-tauri/icons/icon.png
+      - run: npm run tauri build -- --ci
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pubky-native-${{ matrix.os }}
+          path: target/release/bundle/
+          if-no-files-found: error
+
+  android:
+    needs: plugin
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "ndk;27.2.12479018"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - run: npm run app:social
+      - run: npm run tauri icon src-tauri/icons/icon.png
+      - run: npm run tauri android init -- --ci
+        env:
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+      - run: npm run tauri android build -- --ci --apk
+        env:
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pubky-native-android
+          path: src-tauri/gen/android/app/build/outputs/apk/
+          if-no-files-found: error
