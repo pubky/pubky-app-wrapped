@@ -1,4 +1,4 @@
-# pubky-native
+# pubky-app-wrapped
 
 The native Pubky app for desktop (Linux, macOS, Windows) and Android, on Tauri v2. It hosts Pubky apps (pubky-app
 now, the marketplace later), each in its own window and origin, over one Rust plugin that owns the network, Tor and

@@ -1,5 +1,5 @@
 [package]
-name = "pubky-native"
+name = "pubky-app-wrapped"
 version = "0.1.0"
 description = "Native shell that hosts Pubky apps"
 edition.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [lib]
-name = "pubky_native_lib"
+name = "pubky_app_wrapped_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

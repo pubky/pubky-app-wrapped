@@ -1,5 +1,5 @@
 {
-  "name": "pubky-native",
+  "name": "pubky-app-wrapped",
   "private": true,
   "type": "module",
   "scripts": {

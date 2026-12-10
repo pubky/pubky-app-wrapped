@@ -6,7 +6,7 @@ resolver = "2"
 edition = "2024"
 rust-version = "1.91"
 license = "MIT"
-repository = "https://github.com/pubky/pubky-native"
+repository = "https://github.com/pubky/pubky-app-wrapped"
 
 [workspace.dependencies]
 tauri = "2.13"

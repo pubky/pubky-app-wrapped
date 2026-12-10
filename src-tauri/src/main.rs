@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    pubky_native_lib::run();
+    pubky_app_wrapped_lib::run();
 }
