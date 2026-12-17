@@ -1,0 +1,77 @@
+name: build-app
+
+# Static exports of one pubky-app ref, one per read source list, configured for the local testnet stack the perf and
+# screens jobs start (.github/actions/stack). Each export is uploaded as `site-<sources>`.
+on:
+  workflow_call:
+    inputs:
+      app_ref:
+        type: string
+        required: true
+      sources:
+        description: JSON list of PUBKY_RUNTIME_INDEXER_SOURCES values, one export each
+        type: string
+        required: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        source: ${{ fromJSON(inputs.sources) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: pubky/pubky-app
+          ref: ${{ inputs.app_ref }}
+          path: app
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/src/test/vrt/**/__screenshots__
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: app/.nvmrc
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - working-directory: app
+        run: npm ci
+        env:
+          CYPRESS_INSTALL_BINARY: 0
+      # Source maps for the attribution runs' probes and profiles; they change no script but its last comment, and are
+      # moved out of the served tree below.
+      - working-directory: app
+        run: |
+          grep -q 'productionBrowserSourceMaps: !isStaticExport' next.config.ts
+          sed -i 's/productionBrowserSourceMaps: !isStaticExport/productionBrowserSourceMaps: true/' next.config.ts
+      # The export bakes the config in: the testnet stack of the perf job, read from the local index or from Nexus.
+      - name: Export
+        working-directory: app
+        env:
+          NEXT_PUBLIC_STATIC_EXPORT: 'true'
+          PUBKY_RUNTIME_ENV: staging
+          PUBKY_RUNTIME_TESTNET: 'true'
+          PUBKY_RUNTIME_HOMESERVER: 8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435ewo
+          PUBKY_RUNTIME_HOMESERVER_URL: http://localhost:6286
+          PUBKY_RUNTIME_HOMEGATE_URL: http://localhost:6300
+          PUBKY_RUNTIME_PKARR_RELAYS: '["https://pkarr.pubky.app","https://pkarr.pubky.org"]'
+          PUBKY_RUNTIME_DEFAULT_HTTP_RELAY: http://localhost:15412/link/
+          PUBKY_RUNTIME_THIRD_PARTY_EMBEDS: 'false'
+          PUBKY_RUNTIME_INDEXER_SOURCES: ${{ matrix.source }}
+          PUBKY_RUNTIME_NEXUS_URL: ${{ contains(matrix.source, 'nexus') && 'http://localhost:8080' || '' }}
+          PUBKY_RUNTIME_CDN_URL: ${{ contains(matrix.source, 'nexus') && 'http://localhost:8080/static' || '' }}
+        run: npm run build
+      - run: |
+          mkdir site
+          mv app/out site/app
+          (cd site/app && find . -name '*.map' | while read -r f; do mkdir -p "../maps/$(dirname "$f")" && mv "$f" "../maps/$f"; done)
+          [ -n "$(find site/maps -name '*.js.map' -print -quit)" ]
+          cp app/offline-bundle/serve.py app/offline-bundle/routes.json site/
+          git -C app rev-parse HEAD > site/app-sha
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site-${{ matrix.source }}
+          path: site
+          retention-days: 3
+

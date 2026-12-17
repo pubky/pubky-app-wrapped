@@ -100,29 +100,10 @@ export async function runOnce({ kind, label, site, port, profile, fromProfile, n
     };
 
     if (kind === 'seed' || kind === 'newdev') {
-      await page.send('Page.navigate', { url: `${app}/sign-in` });
-      await page.waitFor(`document.readyState === 'complete'`, 60000);
-      let clicked = false;
-      for (let i = 0; i < 120 && !clicked; i++) {
-        clicked =
-          (await page.click('button[aria-label="Copy authentication link"]:not([disabled])')) ||
-          (await page.click('button:not([disabled])', 'Continue with Pubky Ring'));
-        if (!clicked) await sleep(500);
-      }
-      if (!clicked) throw new Error('no sign-in control');
-      const authUrl = await page.waitFor('window.__auth', 30000);
-      if (!authUrl) throw new Error('no auth link');
-      await net.approve(authUrl);
-      r.t0 = await perf();
-      await startProfile();
-      log('approved');
-      const end = Date.now() + 120000;
-      while (!(await page.eval('location.pathname').catch(() => '')).startsWith('/home')) {
-        if (Date.now() > end) throw new Error(`not on /home after sign-in: ${await page.eval('location.pathname')}`);
-        // The social v1 gate asks a grant without the done flag once.
-        if (await page.click('#social-migration-confirm-navigation-continue-btn')) log('gate: continue');
-        await sleep(250);
-      }
+      await signIn(page, app, net, log, async () => {
+        r.t0 = await perf();
+        await startProfile();
+      });
       r.homeS = ((await perf()) - r.t0) / 1000;
     } else {
       await startProfile();
@@ -158,6 +139,35 @@ export async function runOnce({ kind, label, site, port, profile, fromProfile, n
     if (kind !== 'seed') fs.rmSync(profile, { recursive: true, force: true });
   }
   return r;
+}
+
+/**
+ * Signs in on /sign-in as the viewer, approving the app's request as Pubky Ring would, and resolves on /home.
+ * `approved` runs right after the approval.
+ */
+export async function signIn(page, app, net, log, approved = async () => {}) {
+  await page.send('Page.navigate', { url: `${app}/sign-in` });
+  await page.waitFor(`document.readyState === 'complete'`, 60000);
+  let clicked = false;
+  for (let i = 0; i < 120 && !clicked; i++) {
+    clicked =
+      (await page.click('button[aria-label="Copy authentication link"]:not([disabled])')) ||
+      (await page.click('button:not([disabled])', 'Continue with Pubky Ring'));
+    if (!clicked) await sleep(500);
+  }
+  if (!clicked) throw new Error('no sign-in control');
+  const authUrl = await page.waitFor('window.__auth', 30000);
+  if (!authUrl) throw new Error('no auth link');
+  await net.approve(authUrl);
+  await approved();
+  log('approved');
+  const end = Date.now() + 120000;
+  while (!(await page.eval('location.pathname').catch(() => '')).startsWith('/home')) {
+    if (Date.now() > end) throw new Error(`not on /home after sign-in: ${await page.eval('location.pathname')}`);
+    // The social v1 gate asks a grant without the done flag once.
+    if (await page.click('#social-migration-confirm-navigation-continue-btn')) log('gate: continue');
+    await sleep(250);
+  }
 }
 
 /** Until Home has been quiet for QUIET_MS after its first card, and in local mode the index's first sync is done. */

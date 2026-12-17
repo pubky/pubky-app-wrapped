@@ -21,74 +21,12 @@ on:
         description: rounds per side of profiled and probed runs, apart from the measured ones (0 for none)
         default: '5'
 
-env:
-  # The stack pubky-app's e2e suite runs (pubky-stack, staging branch): pubky-docker's compose, the testnet
-  # homeserver it pins, and Nexus at the commit it pins, which has no published image.
-  PUBKY_DOCKER_REF: 79160c03664160724cdb3bf24ecb3b9942e1e385
-  PUBKY_NEXUS_REF: 74a5e45131a795fae75a111f91d7cda39581b4bf
-  HOMESERVER_TAG: v0.19.0
-
 jobs:
   build:
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        source: [local, nexus]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: pubky/pubky-app
-          ref: ${{ inputs.app_ref }}
-          path: app
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /*
-            !/src/test/vrt/**/__screenshots__
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: app/.nvmrc
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-      - working-directory: app
-        run: npm ci
-        env:
-          CYPRESS_INSTALL_BINARY: 0
-      # Source maps for the attribution runs' probes and profiles; they change no script but its last comment, and are
-      # moved out of the served tree below.
-      - working-directory: app
-        run: |
-          grep -q 'productionBrowserSourceMaps: !isStaticExport' next.config.ts
-          sed -i 's/productionBrowserSourceMaps: !isStaticExport/productionBrowserSourceMaps: true/' next.config.ts
-      # The export bakes the config in: the testnet stack of the perf job, read from the local index or from Nexus.
-      - name: Export
-        working-directory: app
-        env:
-          NEXT_PUBLIC_STATIC_EXPORT: 'true'
-          PUBKY_RUNTIME_ENV: staging
-          PUBKY_RUNTIME_TESTNET: 'true'
-          PUBKY_RUNTIME_HOMESERVER: 8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435ewo
-          PUBKY_RUNTIME_HOMESERVER_URL: http://localhost:6286
-          PUBKY_RUNTIME_HOMEGATE_URL: http://localhost:6300
-          PUBKY_RUNTIME_PKARR_RELAYS: '["https://pkarr.pubky.app","https://pkarr.pubky.org"]'
-          PUBKY_RUNTIME_DEFAULT_HTTP_RELAY: http://localhost:15412/link/
-          PUBKY_RUNTIME_THIRD_PARTY_EMBEDS: 'false'
-          PUBKY_RUNTIME_INDEXER_SOURCES: ${{ matrix.source }}
-          PUBKY_RUNTIME_NEXUS_URL: ${{ matrix.source == 'nexus' && 'http://localhost:8080' || '' }}
-          PUBKY_RUNTIME_CDN_URL: ${{ matrix.source == 'nexus' && 'http://localhost:8080/static' || '' }}
-        run: npm run build
-      - run: |
-          mkdir site
-          mv app/out site/app
-          (cd site/app && find . -name '*.map' | while read -r f; do mkdir -p "../maps/$(dirname "$f")" && mv "$f" "../maps/$f"; done)
-          [ -n "$(find site/maps -name '*.js.map' -print -quit)" ]
-          cp app/offline-bundle/serve.py app/offline-bundle/routes.json site/
-          git -C app rev-parse HEAD > site/app-sha
-      - uses: actions/upload-artifact@v4
-        with:
-          name: site-${{ matrix.source }}
-          path: site
-          retention-days: 3
+    uses: ./.github/workflows/build-app.yml
+    with:
+      app_ref: ${{ inputs.app_ref }}
+      sources: '["local", "nexus"]'
 
   perf:
     needs: build
@@ -96,63 +34,13 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: ./.github/actions/stack
         with:
-          repository: pubky/pubky-docker
-          ref: ${{ env.PUBKY_DOCKER_REF }}
-          path: stack/docker
-      - uses: actions/checkout@v4
-        with:
-          repository: pubky/pubky-nexus
-          ref: ${{ env.PUBKY_NEXUS_REF }}
-          path: stack/pubky-nexus
-      - uses: actions/checkout@v4
-        with:
-          repository: pubky/pubky-app
-          ref: ${{ inputs.app_ref }}
-          path: app
-          sparse-checkout-cone-mode: false
-          sparse-checkout: /package.json
-      # The image itself is cached per pinned commit: a layer cache of the Rust build stage restores slower than this.
-      - id: nexus-image
-        uses: actions/cache@v4
-        with:
-          path: nexus-image.tar
-          key: pubky-nexus-image-${{ env.PUBKY_NEXUS_REF }}
-      - if: steps.nexus-image.outputs.cache-hit == 'true'
-        run: docker load -i nexus-image.tar
-      - if: steps.nexus-image.outputs.cache-hit != 'true'
-        run: |
-          docker build -t synonymsoft/pubky-nexus:perf stack/pubky-nexus
-          docker save -o nexus-image.tar synonymsoft/pubky-nexus:perf
-      # As pubky-app's e2e workflow prepares the stack.
-      - name: Start the stack
-        working-directory: stack/docker
-        env:
-          PUBKY_NEXUS_TAG: perf
-        run: |
-          cp .env-sample .env
-          sed -i 's/NEO4J_server_memory_pagecache_size=.*/NEO4J_server_memory_pagecache_size=1G/' neo4j.env
-          sed -i 's/NEO4J_server_memory_heap_initial__size=.*/NEO4J_server_memory_heap_initial__size=1G/' neo4j.env
-          sed -i 's/NEO4J_server_memory_heap_max__size=.*/NEO4J_server_memory_heap_max__size=2G/' neo4j.env
-          sed -i 's/signup_mode = "open"/signup_mode = "token_required"/' homeserver.config.toml
-          docker compose up -d --no-build homeserver nexusd nexus-neo4j nexus-redis postgres
-          for port in 6286 8080; do
-            for _ in $(seq 120); do curl -s -o /dev/null http://localhost:$port && break; sleep 2; done
-            curl -s -o /dev/null http://localhost:$port || { docker compose logs --tail 100; exit 1; }
-          done
+          app_ref: ${{ inputs.app_ref }}
       - uses: actions/download-artifact@v4
         with:
           pattern: site-*
           path: perf-out/sites
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      # The libraries the app writes with, at the app's versions.
-      - working-directory: perf
-        run: |
-          dep() { node -p "require('../app/package.json').dependencies['$1']"; }
-          npm install --no-save --no-package-lock "@synonymdev/pubky@$(dep @synonymdev/pubky)" "pubky-social-specs@$(dep pubky-social-specs)"
       - name: Measure
         env:
           RUNS: ${{ inputs.runs }}
