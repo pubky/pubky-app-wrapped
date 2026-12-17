@@ -151,7 +151,7 @@ export function placeProbe(maps, probe) {
       const [ident, prop] = probe.expr.split('.');
       const local = minifiedName(p, si, ident, oLine) ?? ident;
       const value = prop ? `${local}.${prop}` : local;
-      condition = `performance.mark(${JSON.stringify(`pubky:probe ${probe.name} `)} + (typeof ${local} !== 'undefined' && ${local} ? String(${value}).slice(0, 160) : '?'))`;
+      condition = `performance.mark(${JSON.stringify(`pubky:probe ${probe.name} `)} + (typeof ${local} === 'undefined' ? '?' : ${local} == null ? String(${local}) : String(${value}).slice(0, 160)))`;
     }
     places.push({ url: entry.rel, line: best.line, col: best.col, condition: `(${condition}, false)` });
   }

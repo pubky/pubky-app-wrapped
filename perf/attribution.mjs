@@ -31,7 +31,7 @@ export function milestones(r) {
     .filter(([n]) => n.startsWith('probe '))
     .map(([n, t]) => {
       const rest = n.slice(6);
-      const known = ['local first answer', 'local page wait', 'local answer', 'local hints', 'index request', 'index admitted', 'ask', 'decode', 'decoded'];
+      const known = ['local first answer', 'local page wait', 'local answer', 'nexus answer', 'local hints', 'index request', 'index admitted', 'home reach check', 'ask', 'decode', 'decoded'];
       const name = known.find((k) => rest === k || rest.startsWith(`${k} `)) ?? rest;
       return { name, detail: rest.slice(name.length + 1), t };
     });
@@ -46,16 +46,20 @@ export function milestones(r) {
   m['bootstrap done'] = mark('bootstrap done');
   const commit = (r.commits ?? []).find(([t, p]) => t >= t0 && p.startsWith('/home'));
   m['home route committed'] = commit ? commit[0] - t0 : null;
-  const homeAsk = probes.find((p) => p.name === 'ask' && HOME_STREAM.test(p.detail));
+  const local = r.label.includes('local');
+  const firstCardAt = r.feed?.firstCard ? r.feed.firstCard - t0 : Infinity;
+  const homeAsks = probes.filter((p) => p.name === 'ask' && HOME_STREAM.test(p.detail));
+  m['home stream first asked'] = homeAsks[0]?.t ?? null;
+  m['home default reach applied'] = probe('home reach network');
+  m['home reach counts loaded'] = probe('home reach check', (d) => d === 'false');
+  // The source the first card came from: that of the last Home read before it, first asked when.
+  const shownSource = /source=(\w+)/.exec(homeAsks.filter((p) => p.t <= firstCardAt).at(-1)?.detail ?? '')?.[1];
+  const homeAsk = homeAsks.find((p) => p.detail.includes(`source=${shownSource}&`));
   m['home stream asked'] = homeAsk?.t ?? null;
   const homeRoute = homeAsk ? routeOf(homeAsk.detail) : null;
-  const local = r.label.includes('local');
-  const answerOf = (route, after) =>
-    local
-      ? probe('local answer', (d) => routeOf(d) === route, after)
-      : reqEnd((u) => routeOf(u).startsWith(route.slice(0, 80)), after - 5);
+  const answerOf = (route, after) => probe(local ? 'local answer' : 'nexus answer', (d) => routeOf(d) === route, after);
   m['home stream answered'] = homeAsk ? answerOf(homeRoute, homeAsk.t) : null;
-  const postsAsk = m['home stream answered'] === null ? null : probes.find((p) => p.name === 'ask' && BY_IDS.test(p.detail) && p.t >= m['home stream answered']);
+  const postsAsk = homeAsk ? probes.find((p) => p.name === 'ask' && BY_IDS.test(p.detail) && p.t >= homeAsk.t) : null;
   m['home posts asked'] = postsAsk?.t ?? null;
   m['home posts answered'] = postsAsk ? answerOf(routeOf(postsAsk.detail), postsAsk.t) : null;
   const states = r.feed?.states ?? [];
@@ -64,17 +68,22 @@ export function milestones(r) {
   const cards = states.find(([, s]) => s.startsWith('cards'));
   m['cards mounted'] = cards ? cards[0] - t0 : null;
   m['first card'] = r.feed?.firstCard ? r.feed.firstCard - t0 : null;
+  m['bootstrap answer'] = probe('bootstrap answer');
+  m['bootstrap stored'] = probe('bootstrap stored');
+  m.shownSource = shownSource ?? null;
   if (local) {
     m['index started'] = mark('local index started');
     m['saved list read'] = reqEnd((u) => /\/index\/.*\/d\/\?limit/.test(u));
     m['hot read'] = reqEnd((u) => /\/index\/.*\/hot$/.test(u));
-    m['first decode'] = probe('decode');
-    m['saved hot applied'] = probe('saved hot applied');
-    m['build start'] = probe('build start');
-    m['build members read'] = probe('build members read');
-    m['build snapshot read'] = probe('build snapshot read');
-    m['build derived'] = probe('build derived');
-    m['build combined'] = probe('build combined');
+    // The account's index only: a visitor's ran before the sign-in.
+    const since = m['index started'] ?? 0;
+    m['first decode'] = probe('decode', undefined, since);
+    m['saved hot applied'] = probe('saved hot applied', undefined, since);
+    m['build start'] = probe('build start', undefined, since);
+    m['build members read'] = probe('build members read', undefined, since);
+    m['build snapshot read'] = probe('build snapshot read', undefined, since);
+    m['build derived'] = probe('build derived', undefined, since);
+    m['build combined'] = probe('build combined', undefined, since);
     m['index ready'] = mark('local index ready');
     const ready = m['index ready'] ?? Infinity;
     const files = reqs.filter((e) => e.method === 'GET' && /\/index\/.*\/d\/[^?]+$/.test(e.url) && e.s < ready);
@@ -87,9 +96,9 @@ export function milestones(r) {
     m['first sync'] = mark('local index first sync');
     m.n = {
       savedFiles: files.length,
-      buildsBeforeReady: probes.filter((p) => p.name === 'build start' && p.t <= ready).length,
-      buildsBeforeFirstCard: probes.filter((p) => p.name === 'build start' && p.t <= (m['first card'] ?? Infinity)).length,
-      decodesBeforeReady: probes.filter((p) => p.name === 'decode' && p.t <= ready).length,
+      buildsBeforeReady: probes.filter((p) => p.name === 'build start' && p.t >= since && p.t <= ready).length,
+      buildsBeforeFirstCard: probes.filter((p) => p.name === 'build start' && p.t >= since && p.t <= (m['first card'] ?? Infinity)).length,
+      decodesBeforeReady: probes.filter((p) => p.name === 'decode' && p.t >= since && p.t <= ready).length,
       homeAnswersBeforeFirstCard: probes.filter((p) => p.name === 'local answer' && HOME_STREAM.test(p.detail) && p.t <= (m['first card'] ?? Infinity)).length,
     };
   }
@@ -111,7 +120,8 @@ function categorize(stack) {
     return 'index: view build, other';
   }
   if (has(/node_modules\/dexie\//)) return 'dexie';
-  if (has(/node_modules\/(react-dom|scheduler)\//)) return 'react';
+  if (has(/(react-dom|scheduler)\//)) return 'react';
+  if (has(/^webpack\//)) return 'module load';
   if (has(/^src\//)) return 'app, outside react';
   if (stack.some((f) => f.src)) return 'libraries';
   return 'unmapped JS';
@@ -174,6 +184,7 @@ const COMMON = [
   'gate passed',
   'bootstrap done',
   'home route committed',
+  'home stream first asked',
   'home stream asked',
   'home stream answered',
   'home posts asked',
@@ -181,6 +192,7 @@ const COMMON = [
   'cards mounted',
   'first card',
 ];
+const BOTH_EXTRA = ['bootstrap answer', 'bootstrap stored', 'home reach counts loaded', 'home default reach applied'];
 const LOCAL_ONLY = [
   'index started',
   'saved list read',
@@ -259,7 +271,13 @@ export function attribute(runsDir, mapsBySide, { prune = false } = {}) {
       const n = median(N.map((x) => x.m[k]));
       lines.push(`| ${k} | ${cellOf(L, (x) => x.m[k])} | ${cellOf(N, (x) => x.m[k])} | ${l !== null && n !== null ? f0(l - n) : ''} |`);
     }
+    for (const k of BOTH_EXTRA) {
+      const l = median(L.map((x) => x.m[k]));
+      const n = median(N.map((x) => x.m[k]));
+      lines.push(`| ${k} | ${cellOf(L, (x) => x.m[k])} | ${cellOf(N, (x) => x.m[k])} | ${l !== null && n !== null ? f0(l - n) : ''} |`);
+    }
     for (const k of LOCAL_ONLY) lines.push(`| ${k} | ${cellOf(L, (x) => x.m[k])} | | |`);
+    lines.push('', `Home's first card came from source: local ${L.map((x) => x.m.shownSource).join(', ')}; Nexus ${N.map((x) => x.m.shownSource).join(', ')}.`);
     const ns = L.map((x) => x.m.n).filter(Boolean);
     if (ns.length) lines.push('', `Local counts (median): ${Object.keys(ns[0]).map((k) => `${k} ${median(ns.map((n) => n[k]))}`).join(', ')}.`);
     // Window by window, the page's CPU by category.
