@@ -76,6 +76,15 @@
         .join(' | ');
       if (holds !== F.holdsLast) (F.holds ??= []).push([t, cards.length, (F.holdsLast = holds)]);
     }
+    // What Home shows, kept on change: the first run's note, cards (shown of mounted), a skeleton, or nothing yet.
+    const state = document.querySelector('[data-testid="network-first-run"]')
+      ? 'first-run'
+      : cards.length > 0
+        ? `cards ${ids.length}/${cards.length}`
+        : document.querySelector('[data-slot="skeleton"]')
+          ? 'skeleton'
+          : 'blank';
+    if (state !== F.stateLast) (F.states ??= []).push([t, (F.stateLast = state)]);
     const key = ids.join(',');
     if (key === lastKey) return;
     lastKey = key;

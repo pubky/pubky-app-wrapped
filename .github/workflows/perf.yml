@@ -17,6 +17,9 @@ on:
       latency_ms:
         description: latency added to every request of the page
         default: '100'
+      attribution_rounds:
+        description: rounds per side of profiled and probed runs, apart from the measured ones (0 for none)
+        default: '5'
 
 env:
   # The stack pubky-app's e2e suite runs (pubky-stack, staging branch): pubky-docker's compose, the testnet
@@ -51,6 +54,12 @@ jobs:
         run: npm ci
         env:
           CYPRESS_INSTALL_BINARY: 0
+      # Source maps for the attribution runs' probes and profiles; they change no script but its last comment, and are
+      # moved out of the served tree below.
+      - working-directory: app
+        run: |
+          grep -q 'productionBrowserSourceMaps: !isStaticExport' next.config.ts
+          sed -i 's/productionBrowserSourceMaps: !isStaticExport/productionBrowserSourceMaps: true/' next.config.ts
       # The export bakes the config in: the testnet stack of the perf job, read from the local index or from Nexus.
       - name: Export
         working-directory: app
@@ -71,6 +80,8 @@ jobs:
       - run: |
           mkdir site
           mv app/out site/app
+          (cd site/app && find . -name '*.map' | while read -r f; do mkdir -p "../maps/$(dirname "$f")" && mv "$f" "../maps/$f"; done)
+          [ -n "$(find site/maps -name '*.js.map' -print -quit)" ]
           cp app/offline-bundle/serve.py app/offline-bundle/routes.json site/
           git -C app rev-parse HEAD > site/app-sha
       - uses: actions/upload-artifact@v4
@@ -147,6 +158,7 @@ jobs:
           RUNS: ${{ inputs.runs }}
           CPU_RATE: ${{ inputs.cpu_rate }}
           LATENCY_MS: ${{ inputs.latency_ms }}
+          PROFILE: ${{ inputs.attribution_rounds }}
         run: |
           google-chrome --version
           echo "app $(cat perf-out/sites/site-local/app-sha)"

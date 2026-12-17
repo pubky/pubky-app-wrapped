@@ -3,7 +3,8 @@
 //   newdev  sign in on a fresh profile (cold, empty storage); t0 is Ring's approval
 //   warm    reload /home on a copy of the seed profile; t0 is the navigation start
 //   busy    as warm, then open a profile `clickAfterMs` after the first card, back, a post, back
-// `profile` adds a CPU profile of the page from t0 to the run's end, <label>.cpuprofile.
+// `cpuProfile` adds a CPU profile of the page from t0 to the run's end, <label>.cpuprofile; `probes` (placed by
+// sourcemap.mjs) are breakpoints that never pause and leave `pubky:probe` marks.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,7 +28,7 @@ const CONTENT = {
   home: `location.pathname.startsWith('/home') && ${SHOWN} > 0`,
 };
 
-export async function runOnce({ kind, label, site, port, profile, fromProfile, net, clickAfterMs, cpuRate, latencyMs, out, cpuProfile = false }) {
+export async function runOnce({ kind, label, site, port, profile, fromProfile, net, clickAfterMs, cpuRate, latencyMs, out, cpuProfile = false, probes = [] }) {
   const app = `http://localhost:${port}`;
   const server = spawn('python3', [path.join(site, 'serve.py'), '--port', String(port), '--no-browser'], { stdio: 'ignore' });
   await sleep(800);
@@ -64,6 +65,13 @@ export async function runOnce({ kind, label, site, port, profile, fromProfile, n
     await page.send('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: true });
     await page.send('Network.emulateNetworkConditions', { offline: false, latency: latencyMs, downloadThroughput: -1, uploadThroughput: -1 });
     if (cpuRate > 1) await page.send('Emulation.setCPUThrottlingRate', { rate: cpuRate });
+    if (probes.length > 0) {
+      await page.send('Debugger.enable');
+      for (const p of probes) {
+        const urlRegex = encodeURI(p.url).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$';
+        await page.send('Debugger.setBreakpointByUrl', { urlRegex, lineNumber: p.line, columnNumber: p.col, condition: p.condition });
+      }
+    }
     // Every request of the page in wall ms, placed on the page's clock by r.clock; Nexus's counted apart.
     r.nexusRequests = 0;
     r.requests = [];
@@ -86,8 +94,9 @@ export async function runOnce({ kind, label, site, port, profile, fromProfile, n
     const startProfile = async () => {
       if (!cpuProfile) return;
       await page.send('Profiler.enable');
-      await page.send('Profiler.setSamplingInterval', { interval: 500 });
+      await page.send('Profiler.setSamplingInterval', { interval: 1000 });
       await page.send('Profiler.start');
+      r.profileStartPerf = await perf();
     };
 
     if (kind === 'seed' || kind === 'newdev') {
@@ -136,6 +145,7 @@ export async function runOnce({ kind, label, site, port, profile, fromProfile, n
     r.clock = { perf: await perf(), wall: Date.now() };
     r.longTasks = await page.eval('window.__longTasks');
     r.marks = await page.eval("performance.getEntriesByType('mark').filter((m) => m.name.startsWith('pubky:')).map((m) => [m.name, Math.round(m.startTime)])");
+    r.commits = await page.eval('window.__commits');
   } catch (e) {
     log(`error ${e.stack}`);
     r.error = String(e.stack);
