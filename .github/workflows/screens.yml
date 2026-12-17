@@ -1,0 +1,49 @@
+name: screens
+
+# Pictures of pubky-app's sync indicator, its details, the Network settings page and the read source card, in both
+# themes at a desktop and a phone width (perf/screens.mjs), against the same seeded testnet stack as perf.
+on:
+  workflow_dispatch:
+    inputs:
+      app_ref:
+        description: pubky/pubky-app ref to build
+        default: feat/indexer
+
+jobs:
+  build:
+    uses: ./.github/workflows/build-app.yml
+    with:
+      app_ref: ${{ inputs.app_ref }}
+      sources: '["local", "nexus,local"]'
+
+  screens:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/stack
+        with:
+          app_ref: ${{ inputs.app_ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: site-*
+          path: screens-out/sites
+      - name: Shoot
+        run: |
+          google-chrome --version
+          echo "app $(cat screens-out/sites/site-local/app-sha)"
+          node perf/screens.mjs screens-out/pictures screens-out/sites/site-local "screens-out/sites/site-nexus,local"
+      - if: always()
+        run: |
+          [ -f screens-out/pictures/index.md ] && cat screens-out/pictures/index.md >> "$GITHUB_STEP_SUMMARY" || true
+          echo "app \`$(cat screens-out/sites/site-local/app-sha 2>/dev/null)\`" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens
+          path: screens-out/pictures
+          if-no-files-found: ignore
+      - if: failure()
+        working-directory: stack/docker
+        run: docker compose logs --tail 200 homeserver nexusd
