@@ -78,6 +78,8 @@ export function milestones(r) {
     // The account's index only: a visitor's ran before the sign-in.
     const since = m['index started'] ?? 0;
     m['first decode'] = probe('decode', undefined, since);
+    const decoded = probe('decoded', undefined, since) ?? Infinity;
+    for (const step of ['apply plan', 'apply batch', 'apply commit', 'apply committed']) m[`hot ${step}`] = probe(step, undefined, decoded);
     m['saved hot applied'] = probe('saved hot applied', undefined, since);
     m['build start'] = probe('build start', undefined, since);
     m['build members read'] = probe('build members read', undefined, since);
@@ -200,6 +202,10 @@ const LOCAL_ONLY = [
   'first decode',
   'saved files read',
   'last decoded before ready',
+  'hot apply plan',
+  'hot apply batch',
+  'hot apply commit',
+  'hot apply committed',
   'saved hot applied',
   'build start',
   'build members read',

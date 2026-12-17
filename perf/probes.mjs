@@ -25,6 +25,10 @@ export const PROBES = [
   { name: 'build combined', file: 'src/libs/indexer/social/socialIndexer.ts', at: 'if (generation !== run) continue;' },
   { name: 'decode', file: 'src/libs/indexer/savedIndex.ts', at: 'model = await decodeIndexFile(sealer', expr: 'path' },
   { name: 'decoded', file: 'src/libs/indexer/savedIndex.ts', at: "if (model.seed !== seed || !expected(model)) return 'bad';", expr: 'path' },
+  { name: 'apply plan', file: 'src/libs/indexer/savedIndex.apply.ts', at: 'const planned = await plansOf(models, homeservers, checks);' },
+  { name: 'apply batch', file: 'src/libs/indexer/savedIndex.apply.ts', at: 'const { batch, kept, leaves, skipped, change } = await batchOf(models, planned);' },
+  { name: 'apply commit', file: 'src/libs/indexer/savedIndex.apply.ts', at: 'committed = await store.commit(batch);' },
+  { name: 'apply committed', file: 'src/libs/indexer/savedIndex.apply.ts', at: 'if (committed.stale) continue;' },
   { name: 'saved hot applied', file: 'src/libs/indexer/runtime.saved.ts', at: 'const outcome = await saved.load(onRead);\n      §if (run !== mine) return null;' },
   { name: 'saved stage applied', file: 'src/libs/indexer/runtime.saved.ts', at: 'const outcome = await stage();\n      §if (run !== mine) return;' },
 ];
