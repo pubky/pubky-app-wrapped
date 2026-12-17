@@ -71,7 +71,7 @@ export function milestones(r) {
   m['bootstrap answer'] = probe('bootstrap answer');
   m['bootstrap stored'] = probe('bootstrap stored');
   const answered = m['bootstrap answer'] ?? Infinity;
-  for (const step of ['bootstrap files fetched', 'notifications persisted', 'users persisted', 'posts persisted', 'bootstrap kept newer']) {
+  for (const step of ['bootstrap files fetched', 'notifications persisted', 'users persisted', 'posts tx asked', 'posts tx entered', 'posts tx read', 'posts tx writes', 'posts persisted', 'bootstrap kept newer']) {
     m[step] = probe(step, undefined, answered);
   }
   m.shownSource = shownSource ?? null;
@@ -203,6 +203,10 @@ const BOTH_EXTRA = [
   'bootstrap files fetched',
   'notifications persisted',
   'users persisted',
+  'posts tx asked',
+  'posts tx entered',
+  'posts tx read',
+  'posts tx writes',
   'posts persisted',
   'bootstrap stored',
   'bootstrap kept newer',

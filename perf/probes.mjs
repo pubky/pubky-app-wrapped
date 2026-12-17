@@ -20,6 +20,10 @@ export const PROBES = [
   { name: 'bootstrap files fetched', file: 'src/core/application/bootstrap/bootstrap.ts', at: 'const [{ unread, nextPollCursor }] = await Promise.all([' },
   { name: 'notifications persisted', file: 'src/core/application/notification/notification.ts', at: '    return { unread, nextPollCursor };' },
   { name: 'users persisted', file: 'src/core/services/local/stream/users/users.ts', at: 'return userIds;', expr: 'userIds.length' },
+  { name: 'posts tx asked', file: 'src/core/services/local/stream/posts/posts.ts', at: 'const detailIds = postDetails.map((d) => d.id);' },
+  { name: 'posts tx entered', file: 'src/core/services/local/stream/posts/posts.ts', at: 'const existingDetails = await PostDetailsModel.findByIdsPreserveOrder(detailIds);' },
+  { name: 'posts tx read', file: 'src/core/services/local/stream/posts/posts.ts', at: 'const protectedCountIds = new Set(detailIds.filter' },
+  { name: 'posts tx writes', file: 'src/core/services/local/stream/posts/posts.ts', at: 'PostDetailsModel.bulkSave(liveDetails),' },
   { name: 'posts persisted', file: 'src/core/services/local/stream/posts/posts.ts', at: '    if (Object.keys(postReplies).length > 0) {', expr: 'detailIds.length' },
   { name: 'bootstrap kept newer', file: 'src/core/application/bootstrap/bootstrap.ts', at: 'return { unread, nextPollCursor, lastRead };' },
   // The index: a request waiting for the first view, the view builds, the saved files.
