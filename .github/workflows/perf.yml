@@ -102,14 +102,18 @@ jobs:
           path: app
           sparse-checkout-cone-mode: false
           sparse-checkout: /package.json
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      # The image itself is cached per pinned commit: a layer cache of the Rust build stage restores slower than this.
+      - id: nexus-image
+        uses: actions/cache@v4
         with:
-          context: stack/pubky-nexus
-          load: true
-          tags: synonymsoft/pubky-nexus:perf
-          cache-from: type=gha,scope=pubky-nexus-perf
-          cache-to: type=gha,mode=max,scope=pubky-nexus-perf
+          path: nexus-image.tar
+          key: pubky-nexus-image-${{ env.PUBKY_NEXUS_REF }}
+      - if: steps.nexus-image.outputs.cache-hit == 'true'
+        run: docker load -i nexus-image.tar
+      - if: steps.nexus-image.outputs.cache-hit != 'true'
+        run: |
+          docker build -t synonymsoft/pubky-nexus:perf stack/pubky-nexus
+          docker save -o nexus-image.tar synonymsoft/pubky-nexus:perf
       # As pubky-app's e2e workflow prepares the stack.
       - name: Start the stack
         working-directory: stack/docker
