@@ -13,6 +13,7 @@ credential lives in the OS keychain, never in JavaScript.
 | `crates/tauri-plugin-pubky/` | the plugin: the Rust `pubky` SDK, Arti behind a loopback SOCKS listener, session, per-app write scopes |
 | `crates/tauri-plugin-pubky/guest-js/` | `@pubky/tauri-plugin-pubky-api`, the typed bindings apps call |
 | `apps/pubky-app/` | submodule, `https://github.com/pubky/pubky-app` on `feat/indexer` |
+| `perf/` | pubky-app's local index against its Nexus twin on a local testnet stack, run by `.github/workflows/perf.yml` |
 | `src-tauri/shell-dist/` | the empty page Tauri requires as `frontendDist`; apps are served from their own schemes |
 
 Each app is built as a static export with `NEXT_PUBLIC_PLATFORM=tauri` into `apps/<app>/out`, which the shell embeds

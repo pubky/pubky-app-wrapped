@@ -1,0 +1,4 @@
+{
+  "private": true,
+  "description": "Performance runs of pubky-app's local index against its Nexus twin, see .github/workflows/perf.yml"
+}

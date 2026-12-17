@@ -1,0 +1,162 @@
+name: perf
+
+# pubky-app's local index against its Nexus twin: two static exports of one app ref, both reading the same local
+# testnet stack (homeserver, Nexus) seeded with throwaway users, measured with headless Chrome (perf/).
+on:
+  workflow_dispatch:
+    inputs:
+      app_ref:
+        description: pubky/pubky-app ref to build
+        default: feat/indexer
+      runs:
+        description: rounds per side (each round is a new device, a warm reload and two busy clicks)
+        default: '5'
+      cpu_rate:
+        description: CPU throttle of the page and its workers
+        default: '4'
+      latency_ms:
+        description: latency added to every request of the page and its workers
+        default: '100'
+
+env:
+  # The stack pubky-app's e2e suite runs (pubky-stack, staging branch): pubky-docker's compose, the testnet
+  # homeserver it pins, and Nexus at the commit it pins, which has no published image.
+  PUBKY_DOCKER_REF: 79160c03664160724cdb3bf24ecb3b9942e1e385
+  PUBKY_NEXUS_REF: 74a5e45131a795fae75a111f91d7cda39581b4bf
+  HOMESERVER_TAG: v0.19.0
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        source: [local, nexus]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: pubky/pubky-app
+          ref: ${{ inputs.app_ref }}
+          path: app
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/src/test/vrt/**/__screenshots__
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: app/.nvmrc
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - working-directory: app
+        run: npm ci
+        env:
+          CYPRESS_INSTALL_BINARY: 0
+      # The export bakes the config in: the testnet stack of the perf job, read from the local index or from Nexus.
+      - name: Export
+        working-directory: app
+        env:
+          NEXT_PUBLIC_STATIC_EXPORT: 'true'
+          PUBKY_RUNTIME_ENV: staging
+          PUBKY_RUNTIME_TESTNET: 'true'
+          PUBKY_RUNTIME_HOMESERVER: 8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435ewo
+          PUBKY_RUNTIME_HOMESERVER_URL: http://localhost:6286
+          PUBKY_RUNTIME_HOMEGATE_URL: http://localhost:6300
+          PUBKY_RUNTIME_PKARR_RELAYS: '["https://pkarr.pubky.app","https://pkarr.pubky.org"]'
+          PUBKY_RUNTIME_DEFAULT_HTTP_RELAY: http://localhost:15412/link/
+          PUBKY_RUNTIME_THIRD_PARTY_EMBEDS: 'false'
+          PUBKY_RUNTIME_INDEXER_SOURCES: ${{ matrix.source }}
+          PUBKY_RUNTIME_NEXUS_URL: ${{ matrix.source == 'nexus' && 'http://localhost:8080' || '' }}
+          PUBKY_RUNTIME_CDN_URL: ${{ matrix.source == 'nexus' && 'http://localhost:8080/static' || '' }}
+        run: npm run build
+      - run: |
+          mkdir site
+          mv app/out site/app
+          cp app/offline-bundle/serve.py app/offline-bundle/routes.json site/
+          git -C app rev-parse HEAD > site/app-sha
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site-${{ matrix.source }}
+          path: site
+          retention-days: 3
+
+  perf:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: pubky/pubky-docker
+          ref: ${{ env.PUBKY_DOCKER_REF }}
+          path: stack/docker
+      - uses: actions/checkout@v4
+        with:
+          repository: pubky/pubky-nexus
+          ref: ${{ env.PUBKY_NEXUS_REF }}
+          path: stack/pubky-nexus
+      - uses: actions/checkout@v4
+        with:
+          repository: pubky/pubky-app
+          ref: ${{ inputs.app_ref }}
+          path: app
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /package.json
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: stack/pubky-nexus
+          load: true
+          tags: synonymsoft/pubky-nexus:perf
+          cache-from: type=gha,scope=pubky-nexus-perf
+          cache-to: type=gha,mode=max,scope=pubky-nexus-perf
+      # As pubky-app's e2e workflow prepares the stack.
+      - name: Start the stack
+        working-directory: stack/docker
+        env:
+          PUBKY_NEXUS_TAG: perf
+        run: |
+          cp .env-sample .env
+          sed -i 's/NEO4J_server_memory_pagecache_size=.*/NEO4J_server_memory_pagecache_size=1G/' neo4j.env
+          sed -i 's/NEO4J_server_memory_heap_initial__size=.*/NEO4J_server_memory_heap_initial__size=1G/' neo4j.env
+          sed -i 's/NEO4J_server_memory_heap_max__size=.*/NEO4J_server_memory_heap_max__size=2G/' neo4j.env
+          sed -i 's/signup_mode = "open"/signup_mode = "token_required"/' homeserver.config.toml
+          docker compose up -d --no-build homeserver nexusd nexus-neo4j nexus-redis postgres
+          for port in 6286 8080; do
+            for _ in $(seq 120); do curl -s -o /dev/null http://localhost:$port && break; sleep 2; done
+            curl -s -o /dev/null http://localhost:$port || { docker compose logs --tail 100; exit 1; }
+          done
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: site-*
+          path: perf-out/sites
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # The libraries the app writes with, at the app's versions.
+      - working-directory: perf
+        run: |
+          dep() { node -p "require('../app/package.json').dependencies['$1']"; }
+          npm install --no-save --no-package-lock "@synonymdev/pubky@$(dep @synonymdev/pubky)" "pubky-social-specs@$(dep pubky-social-specs)"
+      - name: Measure
+        env:
+          RUNS: ${{ inputs.runs }}
+          CPU_RATE: ${{ inputs.cpu_rate }}
+          LATENCY_MS: ${{ inputs.latency_ms }}
+        run: |
+          google-chrome --version
+          echo "app $(cat perf-out/sites/site-local/app-sha)"
+          node perf/main.mjs perf-out/results perf-out/sites/site-local perf-out/sites/site-nexus
+      - if: always()
+        run: |
+          [ -f perf-out/results/summary.md ] && cat perf-out/results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          echo "app \`$(cat perf-out/sites/site-local/app-sha 2>/dev/null)\`" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-results
+          path: perf-out/results
+          if-no-files-found: ignore
+      - if: failure()
+        working-directory: stack/docker
+        run: docker compose logs --tail 200 homeserver nexusd
