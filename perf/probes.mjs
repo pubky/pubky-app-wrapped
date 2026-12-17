@@ -10,7 +10,7 @@ export const PROBES = [
   { name: 'local answer', file: 'src/core/services/nexus/nexus.utils.ts', at: "if (response.status === 200) return { kind: 'answer'", expr: 'url' },
   { name: 'nexus answer', file: 'src/core/services/nexus/nexus.utils.ts', at: 'if (startedAt !== undefined) {', expr: 'url' },
   // Home's default reach: Network once the viewer's counts say they follow enough people.
-  { name: 'home reach check', file: 'src/hooks/useDefaultHomeReach/useDefaultHomeReach.ts', at: 'if (!canLoadCounts || isLoading ||', expr: 'isLoading' },
+  { name: 'home reach check', file: 'src/hooks/useDefaultHomeReach/useDefaultHomeReach.ts', at: 'return canLoadCounts && (isLocalReadPending || qualifies);', expr: 'isLoading' },
   { name: 'home reach network', file: 'src/hooks/useDefaultHomeReach/useDefaultHomeReach.ts', at: 'applyDefaultReach(REACH.NETWORK);' },
   // The sign-in's bootstrap answer, read and then stored.
   { name: 'bootstrap answer', file: 'src/core/application/bootstrap/bootstrap.ts', at: 'NexusBootstrapService.fetch(pubky),\n      params.lastRead,\n      params.allowedTypes,\n    ]);\n    §if (params.isCurrent' },
