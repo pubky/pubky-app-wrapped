@@ -45,6 +45,8 @@ function metrics(r) {
     const f = fill(r);
     Object.assign(m, { settleS: f.settleS, sizeChanges: f.sizeChanges, listChanges: f.listChanges, finalSize: f.finalSize });
     m.syncS = mark(r, 'local index first sync');
+    m.readyS = mark(r, 'local index ready');
+    m.bootstrapS = mark(r, 'bootstrap done');
     const lt = longTasks(r);
     m.longTaskTotalMs = lt.totalMs;
     m.longTaskMaxMs = lt.maxMs;
@@ -68,6 +70,8 @@ function metrics(r) {
 const ROWS = [
   ['newdev', 'firstCardS', 'new device: approval to first card, s', 2],
   ['newdev', 'homeS', 'new device: approval to /home, s', 2],
+  ['newdev', 'bootstrapS', 'new device: approval to bootstrap done, s', 2],
+  ['newdev', 'readyS', 'new device: approval to local index ready, s', 2],
   ['newdev', 'settleS', 'new device: Home settled (5 s quiet), s', 1],
   ['newdev', 'sizeChanges', 'new device: Home size changes after the first card', 0],
   ['newdev', 'listChanges', 'new device: Home shown-list changes after the first card', 0],
@@ -77,6 +81,7 @@ const ROWS = [
   ['newdev', 'heapPageMB', 'new device: page JS heap after settle, MB', 1],
   ['newdev', 'heapWorkersMB', 'new device: workers JS heap after settle, MB', 1],
   ['warm', 'firstCardS', 'warm reload: first card, s', 2],
+  ['warm', 'readyS', 'warm reload: local index ready, s', 2],
   ['warm', 'settleS', 'warm reload: Home settled (5 s quiet), s', 1],
   ['warm', 'sizeChanges', 'warm reload: Home size changes after the first card', 0],
   ['warm', 'listChanges', 'warm reload: Home shown-list changes after the first card', 0],
@@ -101,7 +106,7 @@ export function summarize(dir, rig = {}) {
     .readdirSync(dir)
     .filter((f) => f.endsWith('.json'))
     .map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')))
-    .filter((r) => r.kind !== 'seed');
+    .filter((r) => r.kind !== 'seed' && !r.label.startsWith('prof.'));
   const by = {};
   for (const r of runs) {
     const [side, kind] = r.label.split('-');

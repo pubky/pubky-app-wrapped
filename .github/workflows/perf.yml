@@ -12,10 +12,10 @@ on:
         description: rounds per side (each round is a new device, a warm reload and two busy clicks)
         default: '5'
       cpu_rate:
-        description: CPU throttle of the page and its workers
+        description: CPU throttle of the page (CDP cannot throttle dedicated workers, the store worker runs at 1x)
         default: '4'
       latency_ms:
-        description: latency added to every request of the page and its workers
+        description: latency added to every request of the page
         default: '100'
 
 env:

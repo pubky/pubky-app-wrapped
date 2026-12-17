@@ -3,6 +3,7 @@
 //   newdev  sign in on a fresh profile (cold, empty storage); t0 is Ring's approval
 //   warm    reload /home on a copy of the seed profile; t0 is the navigation start
 //   busy    as warm, then open a profile `clickAfterMs` after the first card, back, a post, back
+// `profile` adds a CPU profile of the page from t0 to the run's end, <label>.cpuprofile.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,7 +27,7 @@ const CONTENT = {
   home: `location.pathname.startsWith('/home') && ${SHOWN} > 0`,
 };
 
-export async function runOnce({ kind, label, site, port, profile, fromProfile, net, clickAfterMs, cpuRate, latencyMs, out }) {
+export async function runOnce({ kind, label, site, port, profile, fromProfile, net, clickAfterMs, cpuRate, latencyMs, out, cpuProfile = false }) {
   const app = `http://localhost:${port}`;
   const server = spawn('python3', [path.join(site, 'serve.py'), '--port', String(port), '--no-browser'], { stdio: 'ignore' });
   await sleep(800);
@@ -45,33 +46,49 @@ export async function runOnce({ kind, label, site, port, profile, fromProfile, n
   const r = { label, kind, cpuRate, latencyMs, workers: [] };
   const perf = () => page.eval('Math.round(performance.now())');
   try {
-    // Dedicated workers (the store worker in local mode) get the same CPU rate and latency as the page.
+    // Dedicated workers (the store worker in local mode), for their heap. CDP throttles pages only, so they run at 1x.
     const workerSessions = [];
     browser.on(page.sessionId, (method, p) => {
       if (method !== 'Target.attachedToTarget') return;
-      const sid = p.sessionId;
-      if (p.targetInfo.type !== 'worker') return void browser.send('Runtime.runIfWaitingForDebugger', {}, sid).catch(() => {});
-      workerSessions.push(sid);
-      const w = { url: p.targetInfo.url.slice(-60) };
-      r.workers.push(w);
-      Promise.all([
-        browser.send('Emulation.setCPUThrottlingRate', { rate: cpuRate }, sid).then(() => (w.throttled = true), (e) => (w.throttled = e.message.slice(0, 80))),
-        browser.send('Network.emulateNetworkConditions', { offline: false, latency: latencyMs, downloadThroughput: -1, uploadThroughput: -1 }, sid).then(() => (w.latency = true), (e) => (w.latency = e.message.slice(0, 80))),
-      ]).finally(() => browser.send('Runtime.runIfWaitingForDebugger', {}, sid).catch(() => {}));
+      if (p.targetInfo.type === 'worker') {
+        workerSessions.push(p.sessionId);
+        r.workers.push(p.targetInfo.url.slice(-60));
+      }
+      browser.send('Runtime.runIfWaitingForDebugger', {}, p.sessionId).catch(() => {});
     });
     await page.send('Page.enable');
     await page.send('Runtime.enable');
     await page.send('Network.enable');
-    await page.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+    await page.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
     await page.send('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_JS });
     await page.send('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: true });
     await page.send('Network.emulateNetworkConditions', { offline: false, latency: latencyMs, downloadThroughput: -1, uploadThroughput: -1 });
     if (cpuRate > 1) await page.send('Emulation.setCPUThrottlingRate', { rate: cpuRate });
-    // Any request to Nexus, to show the local side never asks it.
+    // Every request of the page in wall ms, placed on the page's clock by r.clock; Nexus's counted apart.
     r.nexusRequests = 0;
+    r.requests = [];
+    const open = new Map();
     page.on((method, p) => {
-      if (method === 'Network.requestWillBeSent' && p.request.url.startsWith('http://localhost:8080/')) r.nexusRequests += 1;
+      if (method === 'Network.requestWillBeSent') {
+        if (p.request.url.startsWith('data:')) return;
+        if (p.request.url.startsWith('http://localhost:8080/')) r.nexusRequests += 1;
+        const e = { url: p.request.url.replace(/^http:\/\/localhost:/, '').slice(0, 140), method: p.request.method, start: Date.now() };
+        open.set(p.requestId, e);
+        r.requests.push(e);
+      } else if (method === 'Network.responseReceived') {
+        const e = open.get(p.requestId);
+        if (e) [e.status, e.sw] = [p.response.status, p.response.fromServiceWorker || undefined];
+      } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+        const e = open.get(p.requestId);
+        if (e) e.end = Date.now();
+      }
     });
+    const startProfile = async () => {
+      if (!cpuProfile) return;
+      await page.send('Profiler.enable');
+      await page.send('Profiler.setSamplingInterval', { interval: 500 });
+      await page.send('Profiler.start');
+    };
 
     if (kind === 'seed' || kind === 'newdev') {
       await page.send('Page.navigate', { url: `${app}/sign-in` });
@@ -88,6 +105,7 @@ export async function runOnce({ kind, label, site, port, profile, fromProfile, n
       if (!authUrl) throw new Error('no auth link');
       await net.approve(authUrl);
       r.t0 = await perf();
+      await startProfile();
       log('approved');
       const end = Date.now() + 120000;
       while (!(await page.eval('location.pathname').catch(() => '')).startsWith('/home')) {
@@ -98,6 +116,7 @@ export async function runOnce({ kind, label, site, port, profile, fromProfile, n
       }
       r.homeS = ((await perf()) - r.t0) / 1000;
     } else {
+      await startProfile();
       await page.send('Page.navigate', { url: `${app}/home` });
       r.t0 = 0;
     }
@@ -113,6 +132,8 @@ export async function runOnce({ kind, label, site, port, profile, fromProfile, n
       await observe(page, r, kind, net, log);
       r.heap = await heap(browser, page, workerSessions);
     }
+    if (cpuProfile) fs.writeFileSync(path.join(out, `${label}.cpuprofile`), JSON.stringify((await page.send('Profiler.stop')).profile));
+    r.clock = { perf: await perf(), wall: Date.now() };
     r.longTasks = await page.eval('window.__longTasks');
     r.marks = await page.eval("performance.getEntriesByType('mark').filter((m) => m.name.startsWith('pubky:')).map((m) => [m.name, Math.round(m.startTime)])");
   } catch (e) {

@@ -56,9 +56,26 @@
   let lastKey = '';
   setInterval(() => {
     if (!location.pathname.startsWith('/home')) return;
-    const ids = [...document.querySelectorAll('[data-cy="post-card"]')].slice(0, 40).filter(shown).map(postIdOf);
+    const cards = [...document.querySelectorAll('[data-cy="post-card"]')];
+    const ids = cards.slice(0, 40).filter(shown).map(postIdOf);
     const t = Math.round(performance.now());
     if (ids.length > 0 && F.firstCard === null) F.firstCard = t;
+    // Until the first card: what holds a skeleton in the first three cards (the nearest marked element above it).
+    if (F.firstCard === null && cards.length > 0) {
+      const holds = cards
+        .slice(0, 3)
+        .map((c) =>
+          [...c.querySelectorAll('[data-slot="skeleton"]')]
+            .filter((e) => !e.closest('[data-testid="network-tags-arriving"]'))
+            .map((e) => {
+              const o = e.parentElement?.closest('[data-testid],[data-cy]');
+              return o ? (o.getAttribute('data-testid') ?? o.getAttribute('data-cy')) : '?';
+            })
+            .join(',') + (c.querySelector('[data-cy="post-text"], img, video') ? '' : ' (no text)'),
+        )
+        .join(' | ');
+      if (holds !== F.holdsLast) (F.holds ??= []).push([t, cards.length, (F.holdsLast = holds)]);
+    }
     const key = ids.join(',');
     if (key === lastKey) return;
     lastKey = key;
