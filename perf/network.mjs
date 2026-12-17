@@ -50,7 +50,17 @@ export function createNetwork({ users = 160, follows = 40, rounds = 20, seed = 1
   const counts = { users: 0, follows: 0, posts: 0, replies: 0, reposts: 0, tags: 0 };
   let viewer = null;
 
-  const put = (person, built) => person.session.storage.putBytes(built.path, built.body);
+  // One user's writes go one at a time: the homeserver refuses concurrent uploads by one user with a 429.
+  const put = async (person, built) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await person.session.storage.putBytes(built.path, built.body);
+      } catch (e) {
+        if (e?.data?.statusCode !== 429 || attempt === 5) throw e;
+        await sleep(200 * 2 ** attempt);
+      }
+    }
+  };
 
   async function signUp(name) {
     const token = await (await fetch(ADMIN, { headers: { 'X-Admin-Password': 'admin' } })).text();
@@ -108,9 +118,11 @@ export function createNetwork({ users = 160, follows = 40, rounds = 20, seed = 1
           edges.push([p, q]);
         }
       }
-      await pool(edges, 8, async ([from, to]) => {
-        await put(from, buildFollow(from.id, to.id));
-        counts.follows += 1;
+      await pool(people, 8, async (from) => {
+        for (const [, to] of edges.filter(([f]) => f === from)) {
+          await put(from, buildFollow(from.id, to.id));
+          counts.follows += 1;
+        }
       });
       // Round by round, so every author's posts spread over the whole seeding time.
       for (let r = 0; r < rounds; r++) {
