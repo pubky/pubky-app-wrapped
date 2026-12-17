@@ -94,10 +94,10 @@ const ROWS = [
   ['busy1', 'profileMs', 'busy click 1 s after first card: profile content, ms', 0],
   ['busy8', 'profileRouteCommitMs', 'busy click 8 s after first card: route commit, ms', 0],
   ['busy8', 'profileMs', 'nav: Home to profile content, ms', 0],
-  ['busy8', 'home_after_profileMs', 'nav: back to Home, ms', 0],
+  ['busy8', 'home_after_profileMs', 'nav: profile back to Home, ms', 0],
   ['busy8', 'postMs', 'nav: Home to post content, ms', 0],
   ['busy8', 'postRouteCommitMs', 'nav: post route commit, ms', 0],
-  ['busy8', 'home_after_postMs', 'nav: back to Home, ms', 0],
+  ['busy8', 'home_after_postMs', 'nav: post back to Home, ms', 0],
   ['busy8', 'navTotalMs', 'nav: four steps summed, ms', 0],
 ];
 
