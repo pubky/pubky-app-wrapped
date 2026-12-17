@@ -48,8 +48,8 @@ const rectOf = (page, selector) =>
   page.eval(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return null; const r = e.getBoundingClientRect(); return r.width > 0 ? { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height } : null; })()`);
 
 /** A PNG of the page, cut to `clip` in CSS pixels of the document when given. */
-async function capture(page, file, clip) {
-  const params = { format: 'png', captureBeyondViewport: true };
+async function capture(page, file, clip, beyond = true) {
+  const params = { format: 'png', captureBeyondViewport: beyond };
   if (clip) params.clip = { x: Math.max(0, clip.x), y: Math.max(0, clip.y), width: clip.width, height: clip.height, scale: 1 };
   const { data } = await page.send('Page.captureScreenshot', params);
   fs.writeFileSync(path.join(out, file), Buffer.from(data, 'base64'));
@@ -62,7 +62,9 @@ const around = (rects, pad, viewport) => {
   const y = Math.min(...rects.map((r) => r.y)) - pad;
   const right = Math.max(...rects.map((r) => r.x + r.width)) + pad;
   const bottom = Math.max(...rects.map((r) => r.y + r.height)) + pad;
-  return viewport.mobile ? { x: 0, y: 0, width: viewport.width, height: bottom } : { x, y, width: right - x, height: bottom - y };
+  return viewport.mobile
+    ? { x: 0, y: 0, width: viewport.width, height: Math.min(bottom, viewport.height) }
+    : { x, y, width: right - x, height: bottom - y };
 };
 
 async function escape(page) {
@@ -76,6 +78,8 @@ async function indicator(page, state) {
     for (const theme of THEMES) {
       await setTheme(page, theme);
       await escape(page);
+      // The header and the details sit at the top of the viewport.
+      await page.eval('scrollTo(0, 0)');
       if (!(await page.waitFor(`!!document.querySelector('${SYNC}')`, 20000))) {
         log(`${state}: no indicator at ${width}`);
         continue;
@@ -84,14 +88,20 @@ async function indicator(page, state) {
       const ring = await rectOf(page, SYNC);
       // The header row: the indicator's nearest ancestor that spans most of the width.
       const header = await page.eval(`(() => { for (let e = document.querySelector('${SYNC}'); e; e = e.parentElement) { const r = e.getBoundingClientRect(); if (r.width >= innerWidth * 0.6 && r.height < 160) return { x: r.left, y: r.top + scrollY, width: r.width, height: r.height }; } return null; })()`);
-      await capture(page, `${state}-header-${theme}-${width}.png`, header ?? around([ring], 24, viewport));
-      await page.click(SYNC);
-      if (!(await page.waitFor(`!!document.querySelector('${DETAILS}')`, 5000))) {
-        log(`${state}: details did not open at ${width}`);
+      // Header and details are fixed to the viewport: a capture beyond it would move them.
+      await capture(page, `${state}-header-${theme}-${width}.png`, header ?? around([ring], 24, viewport), false);
+      // A render while it opens can close it again: open until it stays.
+      let details = null;
+      for (let tries = 0; tries < 3 && !details; tries++) {
+        if (!(await rectOf(page, DETAILS))) await page.click(SYNC);
+        await sleep(900);
+        details = await rectOf(page, DETAILS);
+      }
+      if (!details) {
+        log(`${state}: details did not open at ${width} ${theme}`);
         continue;
       }
-      await sleep(700);
-      await capture(page, `${state}-panel-${theme}-${width}.png`, around([ring, await rectOf(page, DETAILS)], 16, viewport));
+      await capture(page, `${state}-panel-${theme}-${width}.png`, around([ring, details], 16, viewport), false);
       await escape(page);
     }
   }
@@ -188,7 +198,8 @@ const step = async (name, fn) => {
     // Ten sync intervals without a sync: the page's clock moved on, until the next interval's sync.
     await step('stale', async () => {
       await page.eval('(() => { const real = Date.now.bind(Date); Date.now = () => real() + 11 * 60 * 1000; return true; })()');
-      if (!(await stateIs(page, 'data-sync-state', 'stale', 20000))) throw new Error('never stale');
+      // The indicator reads the clock every half minute.
+      if (!(await stateIs(page, 'data-sync-state', 'stale', 45000))) throw new Error('never stale');
       await indicator(page, 'stale');
     });
   } finally {
