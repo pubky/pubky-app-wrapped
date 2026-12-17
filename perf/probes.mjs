@@ -15,6 +15,13 @@ export const PROBES = [
   // The sign-in's bootstrap answer, read and then stored.
   { name: 'bootstrap answer', file: 'src/core/application/bootstrap/bootstrap.ts', at: 'NexusBootstrapService.fetch(pubky),\n      params.lastRead,\n      params.allowedTypes,\n    ]);\n    §if (params.isCurrent' },
   { name: 'bootstrap stored', file: 'src/core/application/bootstrap/bootstrap.ts', at: '// After the posts: the new-posts head shows only posts whose details are stored.\n    §await' },
+  // Its steps: the 0.x file details, then notifications, users (with the viewer's counts) and posts side by side, then
+  // the new-posts head of the All stream.
+  { name: 'bootstrap files fetched', file: 'src/core/application/bootstrap/bootstrap.ts', at: 'const [{ unread, nextPollCursor }] = await Promise.all([' },
+  { name: 'notifications persisted', file: 'src/core/application/notification/notification.ts', at: '    return { unread, nextPollCursor };' },
+  { name: 'users persisted', file: 'src/core/services/local/stream/users/users.ts', at: 'return userIds;', expr: 'userIds.length' },
+  { name: 'posts persisted', file: 'src/core/services/local/stream/posts/posts.ts', at: '    if (Object.keys(postReplies).length > 0) {', expr: 'detailIds.length' },
+  { name: 'bootstrap kept newer', file: 'src/core/application/bootstrap/bootstrap.ts', at: 'return { unread, nextPollCursor, lastRead };' },
   // The index: a request waiting for the first view, the view builds, the saved files.
   { name: 'index request', file: 'src/libs/indexer/social/socialIndexer.ts', at: 'await readyPromise;\n      if (!started)', expr: 'request.url' },
   { name: 'index admitted', file: 'src/libs/indexer/social/socialIndexer.ts', at: 'const complete = viewSettled && isComplete(runtime.status());', expr: 'request.url' },

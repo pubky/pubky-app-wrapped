@@ -31,7 +31,7 @@ export function milestones(r) {
     .filter(([n]) => n.startsWith('probe '))
     .map(([n, t]) => {
       const rest = n.slice(6);
-      const known = ['local first answer', 'local page wait', 'local answer', 'nexus answer', 'local hints', 'index request', 'index admitted', 'home reach check', 'ask', 'decode', 'decoded'];
+      const known = ['local first answer', 'local page wait', 'local answer', 'nexus answer', 'local hints', 'index request', 'index admitted', 'home reach check', 'users persisted', 'posts persisted', 'ask', 'decode', 'decoded'];
       const name = known.find((k) => rest === k || rest.startsWith(`${k} `)) ?? rest;
       return { name, detail: rest.slice(name.length + 1), t };
     });
@@ -70,6 +70,10 @@ export function milestones(r) {
   m['first card'] = r.feed?.firstCard ? r.feed.firstCard - t0 : null;
   m['bootstrap answer'] = probe('bootstrap answer');
   m['bootstrap stored'] = probe('bootstrap stored');
+  const answered = m['bootstrap answer'] ?? Infinity;
+  for (const step of ['bootstrap files fetched', 'notifications persisted', 'users persisted', 'posts persisted', 'bootstrap kept newer']) {
+    m[step] = probe(step, undefined, answered);
+  }
   m.shownSource = shownSource ?? null;
   if (local) {
     m['index started'] = mark('local index started');
@@ -194,7 +198,17 @@ const COMMON = [
   'cards mounted',
   'first card',
 ];
-const BOTH_EXTRA = ['bootstrap answer', 'bootstrap stored', 'home reach counts loaded', 'home default reach applied'];
+const BOTH_EXTRA = [
+  'bootstrap answer',
+  'bootstrap files fetched',
+  'notifications persisted',
+  'users persisted',
+  'posts persisted',
+  'bootstrap stored',
+  'bootstrap kept newer',
+  'home reach counts loaded',
+  'home default reach applied',
+];
 const LOCAL_ONLY = [
   'index started',
   'saved list read',
