@@ -119,7 +119,8 @@ export function originalAt(parsed, genLine, genCol) {
  * Generated places of a probe: `{ file, at, expr }` marks `pubky:probe <name>` when the code at the first occurrence of
  * `at` in `file` runs. `expr` is an identifier of that scope, optionally with one property (`params.url`), added to the
  * mark; its minified name is read from the map's names near the probe, else, for a map without names, from `bind`: a
- * regular expression whose last match in the generated code before the probe captures it.
+ * regular expression whose last match in the generated code before the probe captures it. `js` instead marks the value
+ * of an expression of that scope, `$name` standing for its identifiers.
  */
 export function placeProbe(maps, probe) {
   const places = [];
@@ -153,8 +154,13 @@ export function placeProbe(maps, probe) {
     best ??= fallback;
     if (!best) continue;
     let condition = `performance.mark(${JSON.stringify(`pubky:probe ${probe.name}`)})`;
-    if (probe.expr) {
-      const [ident, prop] = probe.expr.split('.');
+    if (probe.js) {
+      // `$name` stands for that identifier of the probe's scope, by its minified name.
+      const value = probe.js.replace(/\$(\w+)/g, (_, ident) => minifiedName(p, si, ident, oLine) ?? ident);
+      condition = `performance.mark(${JSON.stringify(`pubky:probe ${probe.name} `)} + (() => { try { return String(${value}).slice(0, 400); } catch { return '?'; } })())`;
+    } else if (probe.expr) {
+      const [ident, ...props] = probe.expr.split('.');
+      const prop = props.join('.');
       const local = minifiedName(p, si, ident, oLine) ?? boundName(p, best, probe.bind) ?? ident;
       const value = prop ? `${local}.${prop}` : local;
       condition = `performance.mark(${JSON.stringify(`pubky:probe ${probe.name} `)} + (typeof ${local} === 'undefined' ? '?' : ${local} == null ? String(${local}) : String(${value}).slice(0, 160)))`;

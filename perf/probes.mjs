@@ -36,9 +36,17 @@ export const PROBES = [
   { name: 'hydrate files done', file: 'src/core/application/stream/posts/post.ts', at: 'await LocalStreamPostsService.persistPosts({', expr: 'cacheMissPostIds.length' },
   { name: 'hydrate posts stored', file: 'src/core/application/stream/posts/post.ts', at: 'await this.fetchMissingPostAuthors({ posts: postBatch, viewerId, isCurrent });', expr: 'cacheMissPostIds.length' },
   { name: 'hydrate done', file: 'src/core/application/stream/posts/post.ts', at: 'const repostedUris = postBatch', expr: 'cacheMissPostIds.length' },
+  // A feed's loads: started, its cached row prepared, a page asked and answered.
+  { name: 'feed load', file: 'src/hooks/useStreamPagination/useStreamPagination.ts', at: 'if (!quiet) setLoadingState(isInitialLoad, true);', expr: 'streamId' },
+  { name: 'feed prepared', file: 'src/hooks/useStreamPagination/useStreamPagination.ts', at: 'const cachedLastPostTimestamp = await StreamPostsController.getCachedLastPostTimestamp({ streamId });', expr: 'streamId' },
+  { name: 'feed page asked', file: 'src/hooks/useStreamPagination/useStreamPagination.ts', at: 'const committedRemovalsAtRequest = committedRemovalsRef.current;', expr: 'streamId' },
+  { name: 'feed page answered', file: 'src/hooks/useStreamPagination/useStreamPagination.ts', at: '// every write below belongs to state that no longer exists.\n          §if (isStale()) return;', expr: 'streamId' },
+  { name: 'page read', file: 'src/core/controllers/stream/posts/posts.ts', at: 'const slice = await PostStreamApplication.getOrFetchStreamSlice({', expr: 'streamId' },
   // What a mounted card waits on: a local read that missed and fetches, and the shared live reads' batches.
   { name: 'card fetch', file: 'src/hooks/useLocalFirstQuery/useLocalFirstQuery.ts', at: 'const users = usersNamedBy(key);', expr: 'key' },
   { name: 'live batch opened', file: 'src/hooks/useLocalFirstQuery/useSharedLiveQuery.ts', at: 'const opened: Batch = {' },
+  // A batch kept from delivering by reads still pending: how many, and the first of their keys.
+  { name: 'live waiting', file: 'src/hooks/useLocalFirstQuery/useSharedLiveQuery.ts', at: 'if (batch.open || batch.reading.size > 0) return;', js: "$batch.open || $batch.reading.size === 0 ? 'none' : $batch.reading.size + ' ' + [...$queries].filter(([, q]) => $batch.reading.has(q)).slice(0, 3).map(([k]) => k).join(' ')" },
   { name: 'live delivered', file: 'src/hooks/useLocalFirstQuery/useSharedLiveQuery.ts', at: 'for (const query of changed) query.value = query.next;', expr: 'changed.length' },
   // The index, as the app bundles the package's compiled files: a request waiting for the first view, the view
   // builds, the saved files.
