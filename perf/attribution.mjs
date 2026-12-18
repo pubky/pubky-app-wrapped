@@ -31,7 +31,7 @@ export function milestones(r) {
     .filter(([n]) => n.startsWith('probe '))
     .map(([n, t]) => {
       const rest = n.slice(6);
-      const known = ['local first answer', 'local page wait', 'local answer', 'nexus answer', 'local hints', 'index request', 'index admitted', 'home reach check', 'users persisted', 'posts persisted', 'ask', 'decode', 'decoded'];
+      const known = ['local first answer', 'local page wait', 'local answer', 'nexus answer', 'local hints', 'index request', 'index admitted', 'home reach check', 'users persisted', 'posts persisted', 'ask', 'decode', 'decoded', 'hydrate answered', 'hydrate files done', 'hydrate posts stored', 'hydrate done', 'card fetch', 'live delivered'];
       const name = known.find((k) => rest === k || rest.startsWith(`${k} `)) ?? rest;
       return { name, detail: rest.slice(name.length + 1), t };
     });
@@ -68,6 +68,15 @@ export function milestones(r) {
   const cards = states.find(([, s]) => s.startsWith('cards'));
   m['cards mounted'] = cards ? cards[0] - t0 : null;
   m['first card'] = r.feed?.firstCard ? r.feed.firstCard - t0 : null;
+  // Home's page hydration, and the last delivery of the shared live reads before the first card, with its batch.
+  const asked = m['home posts asked'] ?? Infinity;
+  for (const step of ['hydrate answered', 'hydrate files done', 'hydrate posts stored', 'hydrate done']) m[`home ${step}`] = probe(step, undefined, asked);
+  const shownAt = m['first card'] ?? Infinity;
+  m['last live delivery before first card'] = lastProbe('live delivered', shownAt);
+  m['its batch opened'] = m['last live delivery before first card'] === null ? null : lastProbe('live batch opened', m['last live delivery before first card']);
+  // Reads a card made that missed locally and fetched, from Home's first ask to the first card, by kind.
+  const fetches = probes.filter((p) => p.name === 'card fetch' && p.t >= (m['home stream first asked'] ?? Infinity) && p.t <= shownAt);
+  m.cardFetches = Object.entries(Object.groupBy(fetches, (p) => p.detail.split(',')[0])).map(([k, v]) => `${k} ${v.length}`).join(', ');
   m['bootstrap answer'] = probe('bootstrap answer');
   m['bootstrap stored'] = probe('bootstrap stored');
   const answered = m['bootstrap answer'] ?? Infinity;
@@ -119,10 +128,11 @@ function categorize(stack) {
   if (leaf.fn === '(garbage collector)') return 'gc';
   if (leaf.fn === '(program)') return 'program';
   const has = (re) => stack.some((f) => f.src && re.test(f.src));
-  if (has(/src\/libs\/indexer\//)) {
-    if (has(/src\/libs\/indexer\/(savedIndex|indexFile|indexSealer|runtime\.saved)/)) return 'index: saved files';
-    if (has(/src\/libs\/indexer\/social\/(queries\/|nexusRouter)/)) return 'index: queries';
-    if (has(/src\/libs\/indexer\/crawler/)) return 'index: crawl';
+  // The indexer package as the app bundles it.
+  if (has(/@synonymdev\/pubky-indexer\/dist\//)) {
+    if (has(/pubky-indexer\/dist\/(savedIndex|indexFile|indexSealer|runtime\.saved)/)) return 'index: saved files';
+    if (has(/pubky-indexer\/dist\/social\/(queries\/|nexusRouter)/)) return 'index: queries';
+    if (has(/pubky-indexer\/dist\/crawler/)) return 'index: crawl';
     return 'index: view build, other';
   }
   if (has(/node_modules\/dexie\//)) return 'dexie';
@@ -196,9 +206,15 @@ const COMMON = [
   'home posts asked',
   'home posts answered',
   'cards mounted',
+  'home hydrate done',
+  'last live delivery before first card',
   'first card',
 ];
 const BOTH_EXTRA = [
+  'home hydrate answered',
+  'home hydrate files done',
+  'home hydrate posts stored',
+  'its batch opened',
   'bootstrap answer',
   'bootstrap files fetched',
   'notifications persisted',
@@ -301,6 +317,7 @@ export function attribute(runsDir, mapsBySide, { prune = false } = {}) {
       lines.push(`| ${k} | ${cellOf(L, (x) => x.m[k])} | ${cellOf(N, (x) => x.m[k])} | ${l !== null && n !== null ? f0(l - n) : ''} |`);
     }
     for (const k of LOCAL_ONLY) lines.push(`| ${k} | ${cellOf(L, (x) => x.m[k])} | | |`);
+    lines.push('', `Card reads that missed and fetched before the first card: local ${L.map((x) => x.m.cardFetches || 'none').join('; ')}; Nexus ${N.map((x) => x.m.cardFetches || 'none').join('; ')}.`);
     lines.push('', `Home's first card came from source: local ${L.map((x) => x.m.shownSource).join(', ')}; Nexus ${N.map((x) => x.m.shownSource).join(', ')}.`);
     const ns = L.map((x) => x.m.n).filter(Boolean);
     if (ns.length) lines.push('', `Local counts (median): ${Object.keys(ns[0]).map((k) => `${k} ${median(ns.map((n) => n[k]))}`).join(', ')}.`);

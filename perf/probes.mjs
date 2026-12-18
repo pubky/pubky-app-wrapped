@@ -1,6 +1,11 @@
 // Places in the app's source whose run leaves a `pubky:probe <name>` mark in attribution runs, through conditional
 // breakpoints that never pause: the app carries no marks of its own for these steps. `at` is the first occurrence of
-// that text in `file` (the breakpoint goes where `§` is, else at its start); `expr` is added to the mark.
+// that text in `file` (the breakpoint goes where `§` is, else at its start); `expr` is added to the mark, its minified name found
+// through `bind` where the map has no names (sourcemap.mjs).
+
+// The indexer package's compiled files, the source its maps hold in the app's bundle.
+export const INDEXER = 'node_modules/@synonymdev/pubky-indexer/dist/';
+
 export const PROBES = [
   // A read as the app asks it, and the local index's answer to it.
   { name: 'ask', file: 'src/core/services/nexus/nexus.utils.ts', at: 'const sources = ReadSourceService.sources();', expr: 'params.url' },
@@ -26,20 +31,30 @@ export const PROBES = [
   { name: 'posts tx writes', file: 'src/core/services/local/stream/posts/posts.ts', at: 'PostDetailsModel.bulkSave(liveDetails),' },
   { name: 'posts persisted', file: 'src/core/services/local/stream/posts/posts.ts', at: '    if (Object.keys(postReplies).length > 0) {', expr: 'detailIds.length' },
   { name: 'bootstrap kept newer', file: 'src/core/application/bootstrap/bootstrap.ts', at: 'return { unread, nextPollCursor, lastRead };' },
-  // The index: a request waiting for the first view, the view builds, the saved files.
-  { name: 'index request', file: 'src/libs/indexer/social/socialIndexer.ts', at: 'await readyPromise;\n      if (!started)', expr: 'request.url' },
-  { name: 'index admitted', file: 'src/libs/indexer/social/socialIndexer.ts', at: 'const complete = viewSettled && isComplete(runtime.status());', expr: 'request.url' },
-  { name: 'build start', file: 'src/libs/indexer/social/socialIndexer.ts', at: 'const members = forSeed === null ?' },
-  { name: 'build members read', file: 'src/libs/indexer/social/socialIndexer.ts', at: 'const hops = new Map<string, number>(members);' },
-  { name: 'build snapshot read', file: 'src/libs/indexer/social/socialIndexer.ts', at: 'const input: BuildInput = { snapshot' },
-  { name: 'build derived', file: 'src/libs/indexer/social/socialIndexer.ts', at: 'const clocks = new Map<string, readonly TimeSample[]>();' },
-  { name: 'build combined', file: 'src/libs/indexer/social/socialIndexer.ts', at: 'if (generation !== run) continue;' },
-  { name: 'decode', file: 'src/libs/indexer/savedIndex.ts', at: 'model = await decodeIndexFile(sealer', expr: 'path' },
-  { name: 'decoded', file: 'src/libs/indexer/savedIndex.ts', at: "if (model.seed !== seed || !expected(model)) return 'bad';", expr: 'path' },
-  { name: 'apply plan', file: 'src/libs/indexer/savedIndex.apply.ts', at: 'const planned = await plansOf(models, homeservers, checks);' },
-  { name: 'apply batch', file: 'src/libs/indexer/savedIndex.apply.ts', at: 'const { batch, kept, leaves, skipped, change } = await batchOf(models, planned);' },
-  { name: 'apply commit', file: 'src/libs/indexer/savedIndex.apply.ts', at: 'committed = await store.commit(batch);' },
-  { name: 'apply committed', file: 'src/libs/indexer/savedIndex.apply.ts', at: 'if (committed.stale) continue;' },
-  { name: 'saved hot applied', file: 'src/libs/indexer/runtime.saved.ts', at: 'const outcome = await saved.load(onRead);\n      §if (run !== mine) return null;' },
-  { name: 'saved stage applied', file: 'src/libs/indexer/runtime.saved.ts', at: 'const outcome = await stage();\n      §if (run !== mine) return;' },
+  // Home's page hydration: the posts' answer, their 0.x files, the posts stored, their authors stored.
+  { name: 'hydrate answered', file: 'src/core/application/stream/posts/post.ts', at: 'await FileApplication.fetchFilesForPosts(postBatch);', expr: 'cacheMissPostIds.length' },
+  { name: 'hydrate files done', file: 'src/core/application/stream/posts/post.ts', at: 'await LocalStreamPostsService.persistPosts({', expr: 'cacheMissPostIds.length' },
+  { name: 'hydrate posts stored', file: 'src/core/application/stream/posts/post.ts', at: 'await this.fetchMissingPostAuthors({ posts: postBatch, viewerId, isCurrent });', expr: 'cacheMissPostIds.length' },
+  { name: 'hydrate done', file: 'src/core/application/stream/posts/post.ts', at: 'const repostedUris = postBatch', expr: 'cacheMissPostIds.length' },
+  // What a mounted card waits on: a local read that missed and fetches, and the shared live reads' batches.
+  { name: 'card fetch', file: 'src/hooks/useLocalFirstQuery/useLocalFirstQuery.ts', at: 'const users = usersNamedBy(key);', expr: 'key' },
+  { name: 'live batch opened', file: 'src/hooks/useLocalFirstQuery/useSharedLiveQuery.ts', at: 'const opened: Batch = {' },
+  { name: 'live delivered', file: 'src/hooks/useLocalFirstQuery/useSharedLiveQuery.ts', at: 'for (const query of changed) query.value = query.next;', expr: 'changed.length' },
+  // The index, as the app bundles the package's compiled files: a request waiting for the first view, the view
+  // builds, the saved files.
+  { name: 'index request', file: `${INDEXER}social/socialIndexer.js`, at: 'await readyPromise;', expr: 'request.url', bind: 'async request\\((\\w+)\\)' },
+  { name: 'index admitted', file: `${INDEXER}social/socialIndexer.js`, at: 'const complete = viewSettled && isComplete(runtime.status());', expr: 'request.url', bind: 'async request\\((\\w+)\\)' },
+  { name: 'build start', file: `${INDEXER}social/socialIndexer.js`, at: 'const members = forSeed === null ?' },
+  { name: 'build members read', file: `${INDEXER}social/socialIndexer.js`, at: 'const hops = new Map(members);' },
+  { name: 'build snapshot read', file: `${INDEXER}social/socialIndexer.js`, at: 'const input = { snapshot' },
+  { name: 'build derived', file: `${INDEXER}social/socialIndexer.js`, at: 'const clocks = new Map();' },
+  { name: 'build combined', file: `${INDEXER}social/socialIndexer.js`, at: '// Started again meanwhile: its own rebuild follows.\n                §if (generation !== run)' },
+  { name: 'decode', file: `${INDEXER}savedIndex.js`, at: 'model = await decodeIndexFile(await sealer.open(bytes, path)' },
+  { name: 'decoded', file: `${INDEXER}savedIndex.js`, at: 'if (model.seed !== seed || !expected(model))' },
+  { name: 'apply plan', file: `${INDEXER}savedIndex.apply.js`, at: 'const planned = await plansOf(models, homeservers, checks);' },
+  { name: 'apply batch', file: `${INDEXER}savedIndex.apply.js`, at: 'const { batch, kept, leaves, skipped, change } = await batchOf(models, planned);' },
+  { name: 'apply commit', file: `${INDEXER}savedIndex.apply.js`, at: 'committed = await store.commit(batch);' },
+  { name: 'apply committed', file: `${INDEXER}savedIndex.apply.js`, at: 'if (committed.stale)\n                continue;' },
+  { name: 'saved hot applied', file: `${INDEXER}runtime.saved.js`, at: 'const outcome = await saved.load(onRead);\n            §if (run !== mine)' },
+  { name: 'saved stage applied', file: `${INDEXER}runtime.saved.js`, at: 'const outcome = await stage();\n            §if (run !== mine)' },
 ];

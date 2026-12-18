@@ -118,7 +118,8 @@ export function originalAt(parsed, genLine, genCol) {
 /**
  * Generated places of a probe: `{ file, at, expr }` marks `pubky:probe <name>` when the code at the first occurrence of
  * `at` in `file` runs. `expr` is an identifier of that scope, optionally with one property (`params.url`), added to the
- * mark; its minified name is read from the map's names near the probe.
+ * mark; its minified name is read from the map's names near the probe, else, for a map without names, from `bind`: a
+ * regular expression whose last match in the generated code before the probe captures it.
  */
 export function placeProbe(maps, probe) {
   const places = [];
@@ -136,20 +137,25 @@ export function placeProbe(maps, probe) {
     const before = text.slice(0, at).split('\n');
     const oLine = before.length - 1;
     const oCol = before.at(-1).length;
-    // The first generated segment at or after the probe's original position, on its line.
+    // The first generated segment at or after the probe's original position on its line, else the last one before it:
+    // a package's compiled file is mapped by whole lines.
     let best = null;
+    let fallback = null;
+    const earlier = (a, gl, s) => gl < a.line || (gl === a.line && s[0] < a.col);
     p.lines.forEach((segs, gl) => {
       for (const s of segs) {
-        if (s.length < 4 || s[1] !== si || s[2] !== oLine || s[3] < oCol) continue;
-        if (!best || s[3] < best.oc || (s[3] === best.oc && (gl < best.line || (gl === best.line && s[0] < best.col))))
-          best = { line: gl, col: s[0], oc: s[3] };
+        if (s.length < 4 || s[1] !== si || s[2] !== oLine) continue;
+        if (s[3] < oCol) {
+          if (!fallback || s[3] > fallback.oc || (s[3] === fallback.oc && earlier(fallback, gl, s))) fallback = { line: gl, col: s[0], oc: s[3] };
+        } else if (!best || s[3] < best.oc || (s[3] === best.oc && earlier(best, gl, s))) best = { line: gl, col: s[0], oc: s[3] };
       }
     });
+    best ??= fallback;
     if (!best) continue;
     let condition = `performance.mark(${JSON.stringify(`pubky:probe ${probe.name}`)})`;
     if (probe.expr) {
       const [ident, prop] = probe.expr.split('.');
-      const local = minifiedName(p, si, ident, oLine) ?? ident;
+      const local = minifiedName(p, si, ident, oLine) ?? boundName(p, best, probe.bind) ?? ident;
       const value = prop ? `${local}.${prop}` : local;
       condition = `performance.mark(${JSON.stringify(`pubky:probe ${probe.name} `)} + (typeof ${local} === 'undefined' ? '?' : ${local} == null ? String(${local}) : String(${value}).slice(0, 160)))`;
     }
@@ -173,4 +179,12 @@ function minifiedName(p, si, ident, oLine) {
   if (!best) return null;
   const m = /^[A-Za-z_$][\w$]*/.exec(p.code[best.gl]?.slice(best.gc) ?? '');
   return m ? m[0] : null;
+}
+
+/** The local `bind` captures in the generated code before a probe's place. */
+function boundName(p, place, bind) {
+  if (!bind || !p.code) return null;
+  const code = p.code[place.line]?.slice(Math.max(0, place.col - 4000), place.col) ?? '';
+  const found = [...code.matchAll(new RegExp(bind, 'g'))].at(-1);
+  return found ? found[1] : null;
 }
