@@ -19,6 +19,10 @@ export const PROBES = [
   { name: 'home reach network', file: 'src/hooks/useDefaultHomeReach/useDefaultHomeReach.ts', at: 'applyDefaultReach(REACH.NETWORK);' },
   // The sign-in's bootstrap answer, read and then stored.
   { name: 'bootstrap answer', file: 'src/core/application/bootstrap/bootstrap.ts', at: 'NexusBootstrapService.fetch(pubky),\n      params.lastRead,\n      params.allowedTypes,\n    ]);\n    §if (params.isCurrent' },
+  // Whether the bootstrap answer carries the viewer, and whether it says the viewer is indexed.
+  { name: 'bootstrap viewer', file: 'src/core/application/bootstrap/bootstrap.ts', at: 'NexusBootstrapService.fetch(pubky),\n      params.lastRead,\n      params.allowedTypes,\n    ]);\n    §if (params.isCurrent', js: "$bootstrapData.users.length + ' users, viewer ' + $bootstrapData.users.some((u) => u.details && u.details.id === $pubky) + ', indexed ' + $bootstrapData.indexed" },
+  // Each read the local index answered, and how.
+  { name: 'local answer kind', file: 'src/core/services/nexus/nexus.utils.ts', at: '// The index answers in Nexus\'s response shape.\n  §if (local.kind', js: "$local.kind + ($local.kind === 'not_found' ? ' known=' + $local.known : '') + ' ' + $params.url" },
   { name: 'bootstrap stored', file: 'src/core/application/bootstrap/bootstrap.ts', at: '// After the posts: the new-posts head shows only posts whose details are stored.\n    §await' },
   // Its steps: the 0.x file details, then notifications, users (with the viewer's counts) and posts side by side, then
   // the new-posts head of the All stream.
