@@ -20,7 +20,9 @@ export const PROBES = [
   // The sign-in's bootstrap answer, read and then stored; whether it carries the viewer, and says it is indexed.
   { name: 'bootstrap answer', file: 'src/core/application/bootstrap/bootstrap.ts', at: 'NexusBootstrapService.fetch(pubky),\n      params.lastRead,\n      params.allowedTypes,\n    ]);\n    §if (params.isCurrent', js: "$bootstrapData.users.length + ' users, viewer ' + $bootstrapData.users.some((u) => u.details && u.details.id === $pubky) + ', indexed ' + $bootstrapData.indexed" },
   // Each read the local index answered, and how.
-  { name: 'local answer kind', file: 'src/core/services/nexus/nexus.utils.ts', at: '// The index answers in Nexus\'s response shape.\n  §if (local.kind', js: "$local.kind + ($local.kind === 'not_found' ? ' known=' + $local.known : '') + ' ' + $params.url" },
+  { name: 'local answer kind', file: 'src/core/services/nexus/nexus.utils.ts', at: '// The index answers in Nexus\'s response shape.\n  §if (local.kind', js: "$local.kind + ($local.kind === 'not_found' ? ' known=' + $local.known : '') + ($local.kind === 'answer' && $params.url.endsWith('/counts') ? ' following=' + $local.json.following : '') + ' ' + $params.url" },
+  // Counts an index change moved, read again: the user and following before and after.
+  { name: 'kept counts read', file: 'src/core/services/indexer/indexer.ts', at: 'const after = response.json as NexusUserCounts;\n      §if (response.status', js: "$user.slice(0, 8) + ' following ' + $before.following + ' -> ' + $after.following" },
   { name: 'bootstrap stored', file: 'src/core/application/bootstrap/bootstrap.ts', at: '// After the posts: the new-posts head shows only posts whose details are stored.\n    §await' },
   // Its steps: the 0.x file details, then notifications, users (with the viewer's counts) and posts side by side, then
   // the new-posts head of the All stream.
