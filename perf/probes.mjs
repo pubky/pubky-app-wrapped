@@ -42,6 +42,8 @@ export const PROBES = [
   { name: 'feed page asked', file: 'src/hooks/useStreamPagination/useStreamPagination.ts', at: 'const committedRemovalsAtRequest = committedRemovalsRef.current;', expr: 'streamId' },
   { name: 'feed page answered', file: 'src/hooks/useStreamPagination/useStreamPagination.ts', at: '// every write below belongs to state that no longer exists.\n          §if (isStale()) return;', expr: 'streamId' },
   { name: 'page read', file: 'src/core/controllers/stream/posts/posts.ts', at: 'const slice = await PostStreamApplication.getOrFetchStreamSlice({', expr: 'streamId' },
+  // Every app error as it is made, with what caused it.
+  { name: 'app error', file: 'src/libs/error/error.factories.ts', at: 'const error = new AppError({', js: "$message + ' | ' + ($params.cause ? $params.cause.name + ': ' + $params.cause.message : '')" },
   // What a mounted card waits on: a local read that missed and fetches, and the shared live reads' batches.
   { name: 'card fetch', file: 'src/hooks/useLocalFirstQuery/useLocalFirstQuery.ts', at: 'const users = usersNamedBy(key);', expr: 'key' },
   { name: 'live batch opened', file: 'src/hooks/useLocalFirstQuery/useSharedLiveQuery.ts', at: 'const opened: Batch = {' },
