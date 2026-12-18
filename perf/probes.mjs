@@ -50,10 +50,14 @@ export const PROBES = [
   { name: 'db recovery', file: 'src/core/database/franky/franky.recovery.ts', at: 'recovery = { connection, reopened: reopen(database, state), callers: 0 };', js: "$error ? $error.name + ': ' + $error.message : '?'", bind: { error: 'catch\\((\\w+)\\)' } },
   // What a mounted card waits on: a local read that missed and fetches, and the shared live reads' batches.
   { name: 'card fetch', file: 'src/hooks/useLocalFirstQuery/useLocalFirstQuery.ts', at: 'const users = usersNamedBy(key);', expr: 'key' },
-  { name: 'live batch opened', file: 'src/hooks/useLocalFirstQuery/useSharedLiveQuery.ts', at: 'const opened: Batch = {' },
+  { name: 'live batch opened', file: 'src/hooks/useLocalFirstQuery/sharedLiveReads.ts', at: 'const opened: Batch = {' },
   // A batch kept from delivering by reads still pending: how many, and the first of their keys.
-  { name: 'live waiting', file: 'src/hooks/useLocalFirstQuery/useSharedLiveQuery.ts', at: 'if (batch.open || batch.reading.size > 0) return;', js: "$batch.open || $batch.reading.size === 0 ? 'none' : $batch.reading.size + ' ' + [...$queries].filter(([, q]) => $batch.reading.has(q)).slice(0, 3).map(([k]) => k).join(' ')" },
-  { name: 'live delivered', file: 'src/hooks/useLocalFirstQuery/useSharedLiveQuery.ts', at: 'for (const query of changed) query.value = query.next;', expr: 'changed.length' },
+  { name: 'live waiting', file: 'src/hooks/useLocalFirstQuery/sharedLiveReads.ts', at: 'if (batch.open || batch.reading.size > 0) return;', js: "$batch.open || $batch.reading.size === 0 ? 'none' : $batch.reading.size + ' ' + [...$queries].filter(([, q]) => $batch.reading.has(q)).slice(0, 3).map(([k]) => k).join(' ')" },
+  // Each run of a shared live read, by its key: the Dexie reads the page makes.
+  { name: 'live read', file: 'src/hooks/useLocalFirstQuery/sharedLiveReads.ts', at: 'const batch = startRead(started);', js: "([...$queries].find(([, q]) => q === $started) ?? ['?'])[0]", max: 160 },
+  // Each render of a feed card's body, and whether its post is known yet.
+  { name: 'card render', file: 'src/components/organisms/Timeline/Posts/FeedItem/TimelineFeedItem.tsx', at: 'const timelineFeed = useTimelineFeedContext();', js: "$postId.slice(-13) + ' ' + ($postDetails === undefined ? 'pending' : $postDetails === null ? 'missing' : 'known')" },
+  { name: 'live delivered', file: 'src/hooks/useLocalFirstQuery/sharedLiveReads.ts', at: 'for (const query of changed) query.value = query.next;', expr: 'changed.length' },
   // The index, as the app bundles the package's compiled files: a request waiting for the first view, the view
   // builds, the saved files.
   { name: 'index request', file: `${INDEXER}social/socialIndexer.js`, at: 'await readyPromise;', expr: 'request.url', bind: 'async request\\((\\w+)\\)' },
