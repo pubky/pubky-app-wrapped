@@ -44,6 +44,8 @@ export const PROBES = [
   { name: 'page read', file: 'src/core/controllers/stream/posts/posts.ts', at: 'const slice = await PostStreamApplication.getOrFetchStreamSlice({', expr: 'streamId' },
   // Every app error as it is made, with what caused it.
   { name: 'app error', file: 'src/libs/error/error.factories.ts', at: 'const error = new AppError({', js: "$message + ' | ' + ($params.cause ? $params.cause.name + ': ' + $params.cause.message : '')" },
+  // The app's database connection closed and reopened after a failed operation, with that failure.
+  { name: 'db recovery', file: 'src/core/database/franky/franky.recovery.ts', at: 'recovery = { connection, reopened: reopen(database, state), callers: 0 };', js: "$error ? $error.name + ': ' + $error.message : '?'", bind: { error: 'catch\\((\\w+)\\)' } },
   // What a mounted card waits on: a local read that missed and fetches, and the shared live reads' batches.
   { name: 'card fetch', file: 'src/hooks/useLocalFirstQuery/useLocalFirstQuery.ts', at: 'const users = usersNamedBy(key);', expr: 'key' },
   { name: 'live batch opened', file: 'src/hooks/useLocalFirstQuery/useSharedLiveQuery.ts', at: 'const opened: Batch = {' },
