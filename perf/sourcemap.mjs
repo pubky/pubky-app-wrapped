@@ -157,7 +157,7 @@ export function placeProbe(maps, probe) {
     if (probe.js) {
       // `$name` stands for that identifier of the probe's scope, by its minified name.
       const value = probe.js.replace(/\$(\w+)/g, (_, ident) => minifiedName(p, si, ident, oLine) ?? boundName(p, best, probe.bind?.[ident]) ?? ident);
-      condition = `performance.mark(${JSON.stringify(`pubky:probe ${probe.name} `)} + (() => { try { return String(${value}).slice(0, 400); } catch { return '?'; } })())`;
+      condition = `performance.mark(${JSON.stringify(`pubky:probe ${probe.name} `)} + (() => { try { return String(${value}).slice(0, ${probe.max ?? 400}); } catch { return '?'; } })())`;
     } else if (probe.expr) {
       const [ident, ...props] = probe.expr.split('.');
       const prop = props.join('.');

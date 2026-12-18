@@ -45,7 +45,7 @@ export const PROBES = [
   { name: 'feed page answered', file: 'src/hooks/useStreamPagination/useStreamPagination.ts', at: '// every write below belongs to state that no longer exists.\n          §if (isStale()) return;', expr: 'streamId' },
   { name: 'page read', file: 'src/core/controllers/stream/posts/posts.ts', at: 'const slice = await PostStreamApplication.getOrFetchStreamSlice({', expr: 'streamId' },
   // Every app error as it is made, with what caused it.
-  { name: 'app error', file: 'src/libs/error/error.factories.ts', at: 'const error = new AppError({', js: "$message + ' | ' + ($params.cause ? $params.cause.name + ': ' + $params.cause.message : '')" },
+  { name: 'app error', file: 'src/libs/error/error.factories.ts', at: 'const error = new AppError({', js: "$message + ' | ' + ($params.cause ? $params.cause.name + ': ' + String($params.cause.message).slice(0, 80) + ' | ' + String($params.cause.stack).split('\\n').slice(1, 30).join(' ') : '') + ' | at ' + ((Error.stackTraceLimit = 40), new Error().stack).split('\\n').slice(2, 30).join(' ')", max: 6000 },
   // The app's database connection closed and reopened after a failed operation, with that failure.
   { name: 'db recovery', file: 'src/core/database/franky/franky.recovery.ts', at: 'recovery = { connection, reopened: reopen(database, state), callers: 0 };', js: "$error ? $error.name + ': ' + $error.message : '?'", bind: { error: 'catch\\((\\w+)\\)' } },
   // What a mounted card waits on: a local read that missed and fetches, and the shared live reads' batches.
